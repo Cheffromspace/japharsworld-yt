@@ -230,7 +230,7 @@ pick). The copy's clock moves only by LoadGap (5.2 s) per slot; the self re-asks
   - B6 (new 2026-11-29, Everything-is-OK#1029): a held play whose player dropped its request (a new pick) is not counted
     when its hold ends: the shard's lastPlayed stays exactly as it was. The generator marks the dropped hold and waits
     until the server has seen its connection close; its end is read from the service's own `play` / `play_gone` line.
-    On the service before the fix (c88c4d7) it failed 24 of 60 seeds; reach `release_dropped` counts the cases.
+    On the service before the fix (c88c4d7) it failed 23 to 24 of 60 seeds, varying by run (seed 1000 failed in one run of two); reach `release_dropped` counts the cases.
   - The released world in the plain run: 60 seeds that must keep B4 and B5 and meet no "No captions" by another ticket's
     answer or a 404 (#996's service half took those away).
 - **B3's one exclusion, "nopicker"** (#166's design, which #996 keeps for CC off, and the bound of #996's self re-asks

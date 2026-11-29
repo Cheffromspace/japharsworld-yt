@@ -12,7 +12,7 @@
 // captions-*-996.json, captions-new-pick-cc-on-1046.json at 071b75af) fed to the copy with the same answers: the copy must
 // reach the same states; for the released world, the state the world's run on the old code failed at (world-cap1's before/).
 // The ops: the room picking a ticket (a new play: the old player's request is dropped, the new one held); a held play ending
-// (its 302, after store.markPlayed, even for a dropped request: the service still counts it, #1029); a straggler (another
+// (its 302, after store.markPlayed; a dropped request's hold ends uncounted, #1029, and its video does not start); a straggler (another
 // visitor's player still on an older ticket asks it again and is answered at once); the caption sources answering; the
 // visitor turning CC on, opening a picker, or leaving; and the world's string slot (a 'tick': one caption ask sent and its
 // answer read). Captions() runs on Update's 0.2 s tick (cs:2030), so the copy runs it (World.update) after every op: what to
@@ -34,7 +34,10 @@
 //            list and no lines (any it holds are another video's).
 //   B5:      the world's asks for one ticket stay within the bound world-cap1 derived from the new rule (its report, "Bound
 //            counts"): with CC off 6, with CC on 66, plus one episode per visitor action (3 with CC off, 21 with CC on).
-// All five are plain tests on the new world (the default). The released world is run by FUZZ_WORLD=released (its B1-B3 fail
+//   B6:      a held play whose player dropped its request is never counted (Everything-is-OK#1029): its hold's end leaves the
+//            shard's lastPlayed exactly as it was (ticket, video and time). Fails on the service before #1029's fix
+//            (staging c88c4d7), which counted it and moved lastPlayed back to the abandoned ticket.
+// All six are plain tests on the new world (the default). The released world is run by FUZZ_WORLD=released (its B1-B3 fail
 // by world paths, which #996's world half fixes) and, in the plain run, by its replays and one sweep (B4, B5, and no false
 // "No captions" by another ticket's answer or a 404 against this service).
 // Switches (the verify-home skill has them in one table): FUZZ_WORLD=new|released picks the copy; FUZZ_DROP=a,b leaves the
@@ -340,8 +343,17 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     async get(id, lang) { return !ask(id) ? notReady(id, lang) : none.has(id) ? nothing(id, lang) : cues(id, lang, 0) ?? { id, lang, available: true, tracks: tracksOf(id), track: 0, lines: linesOf(id) }; },
     async track(id, i, lang) { return !ask(id) ? notReady(id, lang) : none.has(id) ? nothing(id, lang) : cues(id, lang, i) ?? { id, lang, available: true, tracks: tracksOf(id), track: i, lines: linesOf(id) }; },
     warm(id) { if (!ready.has(id)) fetching.add(id); } };
-  const app = createApp({ config, store, playback, captions, tunelio: { enabled: true }, log: () => {} });
+  // The ticket route's own lines for a hold's end (`play`, or #1029's `play_gone`), and the connections the server saw
+  // close: a dropped request's hold is released only once the server has seen its player leave.
+  const ends = [];
+  const app = createApp({ config, store, playback, captions, tunelio: { enabled: true }, log: (l) => {
+    if (!l.includes('"event":"play')) return;
+    try { const j = JSON.parse(l); if (j.event === 'play' || j.event === 'play_gone') ends.push(j); } catch { /* not a log line */ }
+  } });
   const server = http.createServer(app);
+  let closed = 0;
+  server.on('connection', (socket) => socket.on('close', () => { closed++; }));
+  const turns = async (cond) => { for (let i = 0; i < 5000 && !cond(); i++) await new Promise((done) => setImmediate(done)); return cond(); };
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const url = `http://127.0.0.1:${server.address().port}`;
   const tickets = store.allocate(0, ids.map((id) => ({ kind: 'video', data: { id, title: id, seconds: 600, live: false } })));
@@ -353,7 +365,7 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     const ac = new AbortController();
     const p = fetch(`${url}/v1/0/${n}`, { redirect: 'manual', headers: { 'user-agent': UA, ...headers }, signal: ac.signal }).then((res) => res.status, () => 'dropped');
     plays.push(p);
-    if (droppable) dropping = ac;
+    if (droppable) dropping = { ac, p };
     return p;
   };
   const world = new World(get, variant, { drop, reach: bump, selfLimit });
@@ -364,6 +376,7 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
   // For B3, from the test's own records: when the playing ticket's play was counted (the step), whether the visitor opened a
   // picker or pressed CC after that, and every caption ask with its answer.
   let countedAt = null, helped = false;
+  let b6 = null; // the first dropped hold whose end moved lastPlayed (#1029)
   // An idle visitor (half the seeds, from its own stream): once the playing ticket's play is counted they open no picker and
   // press no CC (those ops are skipped), so B3 is judged on more seeds. Before the count they act as drawn.
   const idle = rng(seed ^ 0x1d1e)() < 0.5;
@@ -379,15 +392,27 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     if (pending.length > before) pending[pending.length - 1].done = p; else bump('pick_answered_at_once');
   };
   // Holds end in any order: a later pick's build can be ready before an earlier one's (x picks which).
+  // A live request's 302 comes after store.markPlayed (src/server.js, the ticket route). A dropped one's fetch settled at
+  // its abort, so its end is read from the service's own line for it: `play_gone` (#1029), or `play` on the old code.
   const release = async (x) => {
     const h = pending.splice(Math.floor(x * pending.length), 1)[0];
+    const before = store.lastPlayed(0);
+    const from = ends.length;
     h.release();
-    await h.done; // the 302 (or the dropped request's end) comes after store.markPlayed (src/server.js, the ticket route)
-    for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done)); // a dropped request: let markPlayed run
+    if (h.dropped) await turns(() => ends.slice(from).some((l) => l.id === h.id));
+    else await h.done;
     const n = tickets[ids.indexOf(h.id)];
     if (n !== lastPick) bump('release_not_latest_pick');
+    if (h.dropped) {
+      bump('release_dropped');
+      const now = store.lastPlayed(0);
+      if (!b6 && (now?.n !== before?.n || now?.videoId !== before?.videoId || now?.at !== before?.at)) {
+        b6 = `the hold on ${name(n)} ended after its player had dropped the request, and lastPlayed moved from ${before ? name(before.n) : 'nothing'} to ${now ? name(now.n) : 'nothing'}`;
+      }
+      return { n, dropped: true }; // its answer reaches no player: the video does not start from it (#1029)
+    }
     if (n === world.ticket && !world.playing) start();
-    return n;
+    return { n, dropped: false };
   };
   const tickLine = (a) => (a ? `the world asks ${a.load} → ${a.status}${a.t != null ? ` t=${a.t}` : ''}${a.codes?.length ? ` list [${a.codes}]` : ''}${a.lines?.length ? ' + lines' : ''}${a.reason ? ` (${a.reason})` : ''}` : 'the world ticks (nothing to ask)');
   const videoOf = (n) => ids[tickets.indexOf(n)];
@@ -464,7 +489,10 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     if (none.size) trace.push(`before: the videos of ${[...none].map((id) => name(tickets[ids.indexOf(id)])).join(', ')} have no captions`);
     for (const id of ids) if (throws[id] || cueFails[id]) trace.push(`before: faults for ${name(tickets[ids.indexOf(id)])}'s video:${throws[id] ? ` its caption fetch fails ${throws[id]} times (502)` : ''}${cueFails[id] ? ` its track fetch fails ${cueFails[id]} times with the list there` : ''}`);
     const pick = async (n) => {
-      dropping?.abort(); // the room's player moves on: its request for the old ticket is dropped (the hold goes on)
+      // The room's player moves on: its request for the old ticket is dropped (the hold goes on). Still held: marked, and
+      // the pick goes on once the server has seen the connection close (#1029's check reads that socket).
+      const old = dropping && pending.find((h) => h.done === dropping.p);
+      if (old) { old.dropped = true; const c0 = closed; dropping.ac.abort(); await turns(() => closed > c0); } else dropping?.ac.abort();
       picked.push(n); lastPick = n; countedAt = null; helped = false; ccPressedSincePick = false; pressT = null; // ForgetTracks clears ccAskAgain (cs:3350)
       world.setPlayer(n, 'loading'); // core.Url → CoreTicket (cs:3359), loading (Core.PlayUrl): Captions() resets for the new ticket and decides its first ask
       const before = pending.length;
@@ -476,7 +504,7 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     for (const op of ops) {
       let line = op.k;
       if (op.k === 'tick') { const a = await tick(); line = tickLine(a); }
-      else if (op.k === 'release') { if (!pending.length) line = 'release: nothing held'; else { const n = await release(op.a); line = `the hold on ${name(n)} ends: play counted${n === world.ticket ? ', the video starts' : ' (its player had moved on)'}`; } }
+      else if (op.k === 'release') { if (!pending.length) line = 'release: nothing held'; else { const { n, dropped } = await release(op.a); line = dropped ? `the hold on ${name(n)} ends: its player had dropped the request, so no play is counted` : `the hold on ${name(n)} ends: play counted${n === world.ticket ? ', the video starts' : ''}`; } }
       else if (op.k === 'sources') { line = fetching.size ? `the caption sources answer for ${[...fetching].map((id) => name(tickets[ids.indexOf(id)])).join(', ')}` : 'sources: nothing asked yet'; for (const id of fetching) ready.add(id); fetching.clear(); }
       else if (op.k === 'pick') { const n = tickets.filter((x) => x !== world.ticket)[Math.floor(op.a * 2)]; await pick(n); line = `the room picks ${name(n)}`; }
       else if (op.k === 'straggler') {
@@ -494,7 +522,7 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     // The drain: holds end (a real one does within ticketPlayerHoldMs). First the quiet part: the sources answer and the
     // world asks until nothing is due, its self re-asks included, the visitor doing nothing (B3 is judged here). Then the
     // visitor looks: a picker opens, three times, with the sources answering before each (B1 and B2 are judged at the end).
-    while (pending.length) { const n = await release(r()); trace.push(`drain: the hold on ${name(n)} ends`); }
+    while (pending.length) { const { n, dropped } = await release(r()); trace.push(`drain: the hold on ${name(n)} ends${dropped ? ' (dropped: not counted)' : ''}`); }
     const vid = videoOf(world.ticket);
     const hasCaptions = !none.has(vid);
     // Whether the world holds the playing ticket's own captions, from the test's records (the video's track code and line
@@ -555,7 +583,7 @@ export async function runOne(seed, ops, variant = WORLD, { faults = FAULTS, pin 
     for (const x of world.nones) bump(`none_${x.real ? 'real' : x.from.split(' ')[0]}`);
     if (world.listNotAvailable) reach.list_not_available = world.listNotAvailable; // cs:3715
     if (world.trackGaveUp) reach.track_gave_up = world.trackGaveUp; // cs:3726
-    const fails = { B1: null, B2: null, B3: null, B4: null, B5: null };
+    const fails = { B1: null, B2: null, B3: null, B4: null, B5: null, B6: b6 };
     const wrong = world.nones.find((x) => !x.real && x.from !== 'no tracks');
     const after = { mismatch: 'three answers for another ticket', '404': 'a 404 nothing_playing', error: 'three failed asks (502 captions_failed)' };
     if (wrong) fails.B2 = `"No captions" for ${name(wrong.ticket)} after ${after[wrong.from] ?? (wrong.from.startsWith('native') ? `a track that kept failing, LoadNative after its waits: ${wrong.from}` : `an answer for it that did not say no_captions: ${wrong.from}`)}`;
@@ -599,10 +627,10 @@ async function shrink(seed, ops, prop, variant, opts) {
   }
   return best;
 }
-export const PROPS = ['B1', 'B2', 'B3', 'B4', 'B5'];
+export const PROPS = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6'];
 export async function sweep(variant, opts = {}) {
   const known = opts.known ?? KNOWN;
-  const out = { B1: [], B2: [], B3: [], B4: [], B5: [] }, reach = {}, b3 = { judged: 0, judgedCaptions: 0, a: 0, b: 0, kinds: {} };
+  const out = { B1: [], B2: [], B3: [], B4: [], B5: [], B6: [] }, reach = {}, b3 = { judged: 0, judgedCaptions: 0, a: 0, b: 0, kinds: {} };
   let b4Judged = 0;
   for (let seed = SEED; seed < SEED + SEEDS; seed++) {
     const r = await runOne(seed, draw(seed, STEPS), variant, opts);
@@ -779,7 +807,7 @@ test("captions hold (#996): a track that fails through the start re-ask and the 
   assert.match(replay('directed-track-fault-ends-before-the-allowance', 'new', DROP, { selfLimit: 1 }) ?? 'passed', /load 0, the world's "LoadList"/);
 });
 
-// The new world's sweep, run once and read by the five tests below.
+// The new world's sweep, run once and read by the six tests below.
 let swept = null;
 const sweepNew = () => (swept ??= sweep(WORLD));
 const checkProp = async (t, prop) => {
@@ -789,6 +817,8 @@ const checkProp = async (t, prop) => {
     t.diagnostic(b3Line(b3));
     t.diagnostic(`B4 judged on ${b4.judged} of ${SEEDS} seeds (the visitor stayed, the video has no captions)`);
   }
+  // B6 passes trivially if no hold is ever dropped: the sweep must reach the case (verifier's check of the check).
+  if (prop === 'B6') assert.ok((reach.release_dropped ?? 0) > 0, 'B6 reached no dropped hold: the generator marked none');
   if (out[prop].length) {
     const b = await shortest(WORLD, prop, out[prop]);
     assert.fail(`${prop} fails on ${out[prop].length} of ${SEEDS} seeds: ${out[prop].slice(0, 12).join(', ')}\nshortest: ${show(b)}`);
@@ -800,6 +830,7 @@ test(`captions hold B2 (#996, ${what}): "No captions" only after an answer for t
 test(`captions hold B3 (#996, P1 strict, ${what}; ${KNOWN.size ? `excused: ${[...KNOWN].join(', ')}` : 'no exclusion'}): after the play is counted, a visitor who opens no picker and presses no CC still ends with the playing ticket's own captions`, (t) => checkProp(t, 'B3'));
 test(`captions hold B4 (#996, ${what}): a video with no captions ends with no list and no lines`, (t) => checkProp(t, 'B4'));
 test(`captions hold B5 (#996, ${what}): the world's asks for one ticket stay within its bound`, (t) => checkProp(t, 'B5'));
+test(`captions hold B6 (#1029, ${what}): a held play whose player dropped its request is not counted when its hold ends (lastPlayed stays)`, (t) => checkProp(t, 'B6'));
 // The released world against this service, in the plain run only: it keeps B4 and B5, and its remaining false "No
 // captions" come by world paths only (#996's service half took away those by another ticket's answer and by a 404).
 // Not under FUZZ_STRAGGLER_SAME=1: a straggler on the room's own client moves that client's record, so another ticket's

@@ -831,7 +831,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // held 30 s, three asks answered about the previous video, a false "No captions"). Per client, not per shard: the
   // world's caption ask is about the ticket its OWN player loaded (cs:3343, cs:3362), and another visitor's player
   // asking an older ticket (a straggler) must not move it (the captions test's seed 1016). Replaced only by that
-  // client's next player request: a dropped hold counted late (#1029) does not move it. Memory only; the minute sweep
+  // client's next player request: a hold ending later does not move it (a dropped one is not counted either since
+  // #1029, which kept it off lastPlayed, the answer of clients with no record). Memory only; the minute sweep
   // drops a record after CAPTION_ASKED_MS, or when the day's key changes (it holds a client code, as pcYoutube does).
   const playerAsked = new Map();
   const CAPTION_ASKED_MS = 3 * 3600_000;
@@ -1372,6 +1373,20 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       const started = Date.now();
       const key = pinKey(shard, n, hlsTicket, kind, android || questResolver);
       const waited = { home: false }; // this request held on a home session already (hs, slow or the race)
+      // Everything-is-OK#1029: a play is counted only when its answer can still reach the player. A held request whose
+      // player left first (the room picked another video, or the player's own retry replaced it) is not counted and not
+      // logged as a play: else the shard's lastPlayed went BACK to the abandoned video when its hold ended after the new
+      // one's, and the caption route answered a visitor without a player record of their own about it (localhost probe,
+      // 2026-11-23, verifier-props-b claim 11). `req.socket.destroyed`, as raceHome's check: true only once this
+      // connection is closed or reset, so no answer can reach anyone; a slow but live player keeps its socket open, and
+      // nothing here sets a timeout that would close a waiting one. Whether a player's drop reaches this socket through
+      // Caddy (which closes its upstream connection then, inferred) is not known yet (#1029's staging proof); if it
+      // doesn't, the play is counted as before. Nothing is written back: the socket is gone.
+      const gone = (via, held, pinned = false) => {
+        if (!req.socket.destroyed) return false;
+        logJson({ event: 'play_gone', shard, n, id: t.data.id, via, client: kind, held, ...(pinned ? { pinned } : {}) });
+        return true;
+      };
       const answerPin = (pin, held = 0) => {
         if (resolver && pin.playlist) {
           // A playlist behind the ticket: sent on at once, as when it was first answered, so AVPro asks itself.
@@ -1380,6 +1395,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
           return res.end(body);
         }
+        if (gone(pin.via, held, true)) return; // #1029: nobody to answer, so nothing counted, used or warmed
         store.markPlayed(shard, n, t.data.id);
         captions.warm?.(t.data.id);
         if (pin.session) home.used?.(pin.session); // a player sent to a home session again (#1069)
@@ -1787,6 +1803,10 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
         return res.end(body);
       }
+      // #1029: the player left during the hold. Returns before everything below: no markPlayed, no warm, no `play` line or
+      // countPlay, no ticket_timeout, no pcYoutube mark, no home.used (#1069), no lastAnswer and no pin (the next player
+      // that is still there sets its own; the build is shared, so that costs nothing). ticket_hold_ms above still counts it.
+      if (gone(where.ready === false ? 'youtube' : where.via, held)) return;
       store.markPlayed(shard, n, t.data.id);
       // Warm the original-language captions (free sources only) so the overlay is ready when people look for it.
       captions.warm?.(t.data.id);

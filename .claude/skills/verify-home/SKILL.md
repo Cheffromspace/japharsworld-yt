@@ -227,6 +227,10 @@ pick). The copy's clock moves only by LoadGap (5.2 s) per slot; the self re-asks
   - B5 (new 2026-11-23): the world's asks for one ticket stay within the bound world-cap1 derived (and its verifier
     confirmed): CC off 6, CC on 66, plus one episode per visitor action (3 CC off, 21 CC on). It is what makes the
     limiting rules matter in the sweep (`startOnce` dropped: B5 on 12 of 500).
+  - B6 (new 2026-11-29, Everything-is-OK#1029): a held play whose player dropped its request (a new pick) is not counted
+    when its hold ends: the shard's lastPlayed stays exactly as it was. The generator marks the dropped hold and waits
+    until the server has seen its connection close; its end is read from the service's own `play` / `play_gone` line.
+    On the service before the fix (c88c4d7) it failed 24 of 60 seeds; reach `release_dropped` counts the cases.
   - The released world in the plain run: 60 seeds that must keep B4 and B5 and meet no "No captions" by another ticket's
     answer or a 404 (#996's service half took those away).
 - **B3's one exclusion, "nopicker"** (#166's design, which #996 keeps for CC off, and the bound of #996's self re-asks
@@ -259,8 +263,8 @@ pick). The copy's clock moves only by LoadGap (5.2 s) per slot; the self re-asks
 
 | Switch | What it does | In the default `npm test` run? |
 |---|---|---|
-| (none) | the 20 replays, the directed case, B1-B5 on 60 seeds of the new world, the released world's 60-seed check | yes |
-| `FUZZ_WORLD=new\|released` | the copy's variant for B1-B5 (released: B1-B3 fail by world paths, by design) | `new` |
+| (none) | the 20 replays, the directed case, B1-B6 on 60 seeds of the new world, the released world's 60-seed check | yes |
+| `FUZZ_WORLD=new\|released` | the copy's variant for B1-B6 (released: B1-B3 fail by world paths, by design) | `new` |
 | `FUZZ_DROP=a,b` | leaves the named `RULES` out (replays and sweep), to show a rule matters | none |
 | `FUZZ_STRICT=1` | B3 with no exclusion | no |
 | `FUZZ_KNOWN=a,b` | the exclusions to keep (default `nopicker`; empty keeps none) | default `nopicker` |
@@ -302,7 +306,7 @@ pick). The copy's clock moves only by LoadGap (5.2 s) per slot; the self re-asks
   when dropped.
 - **Service side covered:** `captionIn` in `src/server.js` (the asking client's own player's ticket, held or counted;
   `lastPlayed` without a record; a 404 with nothing played; a 502 when the lookup throws), the ticket route's hold, its
-  `markPlayed` after the hold (even for a dropped request, #1029), the pinned answer with TICKET_PIN, and the store.
+  `markPlayed` after the hold (not for a dropped request since #1029: `play_gone`, and B6 checks lastPlayed stays), the pinned answer with TICKET_PIN, and the store.
 - **Checking the check** (2026-11-23, service-cap3; 500 seeds, stragglers on, new world, rule dropped): `giveUpEmptyList`
   B1 44 / B2 87 / B3 22; `giveUpNative` 12 / 12 / 8; `startReask` B3 59 (the exclusion is keyed to the
   variant, so a copy without the start re-ask is held to it); `startOnlyPlaying` B3 19; `selfReask` B3 10; `startOnce`

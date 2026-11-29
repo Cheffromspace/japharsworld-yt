@@ -37,7 +37,9 @@ This service works within that rule:
 - **Captions.** `GET /v1/<shard>/cc/<lang>` returns captions for the video the asking visitor's own video player asked
   for last in that shard, while it is still being prepared too (Everything-is-OK#996: the world asks as soon as its
   player starts loading, and a play can be held for up to 90 s), or, when that visitor's player has asked nothing (or
-  the ticket now holds another video), for the video last played in that shard; in the visitor's language, plus
+  the ticket now holds another video), for the video last played in that shard (a play counts when its answer goes out
+  to the player; a held play whose player left first, as when the room picked another video, is not counted and logs
+  `play_gone` instead of `play`, Everything-is-OK#1029); in the visitor's language, plus
   `tracks`: every caption track the video has (uploader tracks first, then auto captions), named in `<lang>`.
   `GET /v1/<shard>/cc/<i>` returns track *i* of that list (the tablet's picker). `lang` is a VRChat client language
   or `native`. The response carries the ticket `t` so the world can check it matches what's on the screen.

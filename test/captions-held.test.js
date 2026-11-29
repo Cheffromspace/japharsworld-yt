@@ -17,17 +17,24 @@ const QUEST = 'stagefright/1.2 (Linux;Android 12)'; // the Quest's player on a .
 const TABLET = 'UnityPlayer/2022.3.22f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)'; // the world's status asks ('string')
 const IDS = ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'];
 const OTHER = { 'x-forwarded-for': '203.0.113.7' }; // another visitor (clientIp honours it from loopback)
+const B = { 'x-forwarded-for': '198.51.100.9' }; // a third visitor, another documentation-range address
 
-async function setup(t, { store = new Store({ path: ':memory:', shards: 2, pool: 50, pinHours: 24 }), tickets: given = null, restricted = new Set() } = {}) {
-  const config = { ...base, shards: 2, pool: store.pool, metricsPath: '', publicUrl: 'http://pub', homeRelay: false, ticketPin: false };
+async function setup(t, { store = new Store({ path: ':memory:', shards: 2, pool: 50, pinHours: 24 }), tickets: given = null, restricted = new Set(), ticketPin = false } = {}) {
+  const config = { ...base, shards: 2, pool: store.pool, metricsPath: '', publicUrl: 'http://pub', homeRelay: false, ticketPin };
   const pending = []; // { id, release }
   const atOnce = new Set();
-  const playback = { jobs: new Map(), peek: () => null, status: () => ({ state: 'building' }), start() {}, wouldBuild: () => true,
+  const built = new Set(); // #1029's pin tests: a video whose build is ready (a hold released, or answered at once)
+  const fileOf = (id) => `http://127.0.0.1:9/${id}.mp4`;
+  // With ticketPin, peek reports a released video's build as ready, so the ticket route sets a pin (pins.set needs
+  // job.url) and pinned() keeps it (state ready, the same url, over a minute left); its codec is known (H.264), as an
+  // unread one (undefined) leaves the answer unpinned (#749's codecUnread). Without it, as before: no job.
+  const peek = ticketPin ? (data) => (built.has(data.id) ? { state: 'ready', url: fileOf(data.id), expiresMs: Date.now() + 3600_000, format: 'progressive', codec: 'avc1' } : null) : () => null;
+  const playback = { jobs: new Map(), peek, status: () => ({ state: 'building' }), start() {}, wouldBuild: () => true,
     restricted: (id) => restricted.has(id),
     location(data) {
-      const where = { location: `http://127.0.0.1:9/${data.id}.mp4`, via: 'tunelio', ready: true };
-      if (atOnce.has(data.id)) return Promise.resolve(where);
-      return new Promise((resolve) => pending.push({ id: data.id, release: () => resolve(where) }));
+      const where = { location: fileOf(data.id), via: 'tunelio', ready: true };
+      if (atOnce.has(data.id)) { built.add(data.id); return Promise.resolve(where); }
+      return new Promise((resolve) => pending.push({ id: data.id, release: () => { built.add(data.id); resolve(where); } }));
     } };
   const asked = []; // [kind, video id] the captions fake was asked about
   const tracksOf = (id) => [{ i: 0, code: id.slice(0, 2), name: id.slice(0, 2), auto: true }];
@@ -35,10 +42,22 @@ async function setup(t, { store = new Store({ path: ':memory:', shards: 2, pool:
     async tracks(id, lang) { asked.push(['tracks', id]); return { id, lang, available: true, tracks: tracksOf(id), track: -1 }; },
     async get(id, lang) { asked.push(['list', id]); return { id, lang, available: true, tracks: tracksOf(id), track: 0, lines: [[0, 1, `a line of ${id}`]] }; },
     async track(id, i, lang) { asked.push(['track', id]); return { id, lang, available: true, tracks: tracksOf(id), track: i, lines: [[0, 1, `a line of ${id}`]] }; },
-    warm() {} };
+    warm(id) { warmed.push(id); } };
+  const warmed = []; // video ids captions.warm was called with (the ticket route warms at the count)
   const logs = [];
-  const app = createApp({ config, store, playback, captions, tunelio: { enabled: true }, log: (l) => { try { logs.push(JSON.parse(l)); } catch { /* request lines */ } } });
+  // Conditions waited on: checked again at every log line and every closed connection, the two signals the server gives.
+  const waiters = new Set();
+  const poke = () => { for (const w of waiters) w(); };
+  const until = (cond, what) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiters.delete(check); reject(new Error(`timed out waiting for ${what}`)); }, 5000);
+    const check = () => { if (cond()) { clearTimeout(timer); waiters.delete(check); resolve(); } };
+    waiters.add(check);
+    check();
+  });
+  const app = createApp({ config, store, playback, captions, tunelio: { enabled: true }, log: (l) => { try { logs.push(JSON.parse(l)); } catch { /* request lines */ } poke(); } });
   const server = http.createServer(app);
+  let closed = 0; // connections the server saw close (a player that drops its request closes its connection)
+  server.on('connection', (socket) => socket.on('close', () => { closed++; poke(); }));
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const url = `http://127.0.0.1:${server.address().port}`;
   const ticketsOf = (shard) => store.allocate(shard, IDS.map((id) => ({ kind: 'video', data: { id, title: id, seconds: 600, live: false } })));
@@ -53,11 +72,24 @@ async function setup(t, { store = new Store({ path: ':memory:', shards: 2, pool:
     const p = fetch(`${url}/v1/${shard}/${path}`, { redirect: 'manual', headers: { 'user-agent': ua, ...headers }, signal: ac.signal }).then((r) => { status = r.status; return r.status; }, () => 'dropped');
     plays.push(p);
     for (let i = 0; i < 5000 && status == null && pending.length === before; i++) await turn();
-    return { drop: () => ac.abort(), done: p, held: pending.length > before };
+    const hold = pending.length > before ? pending[pending.length - 1] : null;
+    // drop: the player gives the request up; resolves once the server has seen its connection close (#1029's check
+    // reads that socket). end: this very hold ends; resolves with the ticket route's line for it, `play` or `play_gone`.
+    const drop = async () => { const c0 = closed; ac.abort(); await until(() => closed > c0, `ticket ${n}'s connection to close`); };
+    const end = async () => {
+      const i = pending.indexOf(hold);
+      assert.ok(i >= 0, `ticket ${n}'s hold is pending`);
+      const from = logs.length;
+      pending.splice(i, 1)[0].release();
+      const line = () => logs.slice(from).find((l) => (l.event === 'play' || l.event === 'play_gone') && l.n === n && l.shard === shard);
+      await until(line, `ticket ${n}'s play or play_gone line`);
+      return line();
+    };
+    return { drop, end, done: p, held: hold != null };
   };
   const idOf = (n) => IDS[tickets.indexOf(n)];
-  // Lets the hold on ticket n go, and waits until its play is counted (store.markPlayed runs before the 302, also for a
-  // request its player dropped: #1029).
+  // Lets the (oldest) hold on ticket n go, and waits until its play is counted (store.markPlayed runs before the 302); for
+  // a request its player dropped, the hold's own end() instead, as it is not counted (#1029).
   const release = async (n) => {
     const i = pending.findIndex((h) => h.id === idOf(n));
     assert.ok(i >= 0, `ticket ${n} is held`);
@@ -75,7 +107,8 @@ async function setup(t, { store = new Store({ path: ':memory:', shards: 2, pool:
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
   });
-  return { store, tickets, ticketsOf, play, release, cc, asked, logs, atOnce, idOf, pending, url, app };
+  const linesOf = (event, n) => logs.filter((l) => l.event === event && l.n === n);
+  return { store, tickets, ticketsOf, play, release, cc, asked, logs, linesOf, warmed, atOnce, idOf, pending, url, app };
 }
 
 test('#996: a caption ask during a held play is answered about the held ticket, not the last counted one; a restart answers the last counted', async (t) => {
@@ -136,25 +169,103 @@ test('#996: another visitor\'s player on an older ticket (a straggler, the capti
   assert.equal((await a.cc('cc?l=en')).body.t, t1);
 });
 
-test('#996: a held play its player dropped, counted late (#1029\'s shape), does not take the answer back; a pick answered at once does take it', async (t) => {
+test('#996: a pick answered at once while an older hold is still in flight takes the answer; the older hold ending later does not take it back', async (t) => {
   const a = await setup(t);
-  const [t0, t1, t2] = a.tickets;
+  const [t0, t1] = a.tickets;
   a.store.markPlayed(0, t0, IDS[0]);
-  const first = await a.play(t1); // pick 1: held
-  first.drop(); // the room picks again: the player drops ticket 1's request (its hold goes on, #1029)
-  await a.play(t2); // pick 2: held
-  assert.equal((await a.cc('cc/en')).body.t, t2);
-  await a.release(t2); // 2 is counted
-  await a.release(t1); // the dropped 1 is counted after it (#1029): lastPlayed goes back to 1
-  assert.equal(a.store.lastPlayed(0).n, t1, '#1029 is not fixed here: the late count still moves lastPlayed');
-  assert.equal((await a.cc('cc/en')).body.t, t2, 'the answer stays on the ticket this client\'s player asked for last');
-  // A pick answered at once (its build ready) while an older hold is still in flight: the answer follows the pick.
-  await a.play(t1); // held again
+  await a.play(t1); // held
   a.atOnce.add(IDS[0]);
   await (await a.play(t0)).done; // this client's room picks ticket 0, answered at once
   assert.equal((await a.cc('cc/en')).body.t, t0);
   await a.release(t1); // the older hold ends later
   assert.equal((await a.cc('cc/en')).body.t, t0, 'not the older hold counted after it');
+});
+
+// Everything-is-OK#1029: a held play whose player has gone when the hold ends is not counted. Each test below fails on
+// the code before the fix (staging c88c4d7: run against a copy of that src/server.js), which counted it.
+test('#1029: a held play its player dropped (the room picked another video) is not counted when its hold ends: no markPlayed, no play line, no warm; lastPlayed and the captions stay on the newer video', async (t) => {
+  const store = new Store({ path: ':memory:', shards: 2, pool: 50, pinHours: 24 });
+  const a = await setup(t, { store });
+  const [t0, t1, t2] = a.tickets;
+  store.markPlayed(0, t0, IDS[0]);
+  const first = await a.play(t1); // pick 1: held
+  await first.drop(); // the room picks again: the player drops ticket 1's request, and the server sees it close
+  const second = await a.play(t2); // pick 2: held
+  const live = await second.end(); // 2's build is ready first: counted, as today
+  assert.equal(live.event, 'play', 'the player still waiting is counted');
+  assert.equal(a.store.lastPlayed(0).n, t2);
+  const gone = await first.end(); // then the dropped 1's hold ends
+  assert.equal(gone.event, 'play_gone', `the dropped hold is logged as gone, not as a play (got ${gone.event})`);
+  assert.equal(gone.id, IDS[1]);
+  assert.equal(gone.via, 'tunelio');
+  assert.equal(gone.client, 'avpro');
+  assert.ok(Number.isInteger(gone.held) && gone.held >= 0, 'held: the hold\'s ms');
+  assert.equal(gone.pinned, undefined, 'not the pinned path');
+  assert.equal(a.linesOf('play', t1).length, 0, 'no play line for the abandoned ticket');
+  assert.equal(a.linesOf('play', t2).length, 1, 'the newer pick counted once');
+  assert.equal(a.store.lastPlayed(0).n, t2, 'lastPlayed stays on the newer video (was ticket 1 before the fix)');
+  assert.equal(a.store.lastPlayed(0).videoId, IDS[2]);
+  assert.equal(a.warmed.includes(IDS[1]), false, 'the abandoned video\'s captions are not warmed');
+  assert.equal(a.warmed.includes(IDS[2]), true);
+  // The captions route: this client's own record names ticket 2 (#996), and so does lastPlayed now, so a visitor with no
+  // record of their own (another address; a restart, which forgets the records) gets the newer video too.
+  assert.equal((await a.cc('cc/en')).body.t, t2, 'this client');
+  const other = await a.cc('cc/en', OTHER);
+  assert.equal(other.body.t, t2, 'a client without a record: the newer video, not the abandoned one');
+  assert.equal(other.body.tracks[0].code, IDS[2].slice(0, 2), 'its own list');
+  const b = await setup(t, { store, tickets: a.tickets });
+  assert.equal((await b.cc('cc?l=en')).body.t, t2, 'after a restart: the newer video');
+});
+
+test('#1029: a player that drops its held request and asks the same ticket again (VizVid\'s retry, 5.5 s after an error) is counted once, for the request it is still waiting on', async (t) => {
+  const a = await setup(t);
+  const [t0, t1] = a.tickets;
+  a.store.markPlayed(0, t0, IDS[0]);
+  const first = await a.play(t1);
+  await first.drop(); // the player's request fails on its side (its own error): the connection closes
+  const retry = await a.play(t1); // the retry: a new request for the same ticket, held on the same build
+  assert.equal(retry.held, true);
+  // The build becomes ready: both holds end. The dropped one is not counted, the retry is.
+  assert.equal((await first.end()).event, 'play_gone');
+  assert.equal((await retry.end()).event, 'play');
+  assert.equal(await retry.done, 302, 'the retry got its 302');
+  assert.equal(a.linesOf('play', t1).length, 1, 'one play, not two (before the fix: two play lines for one viewing)');
+  assert.equal(a.linesOf('play_gone', t1).length, 1);
+  assert.equal(a.store.lastPlayed(0).n, t1);
+  // The other order (the retry's hold ends first) counts once too.
+  const third = await a.play(t1);
+  await third.drop();
+  const again = await a.play(t1);
+  assert.equal((await again.end()).event, 'play');
+  assert.equal((await third.end()).event, 'play_gone');
+  assert.equal(a.linesOf('play', t1).length, 2, 'one more play for the second viewing');
+});
+
+test('#1029: with TICKET_PIN, a dropped hold answered from the pin another player set meanwhile is not counted; a pinned answer with no hold, and a live hold, are counted as before', async (t) => {
+  const a = await setup(t, { ticketPin: true });
+  const [t0, t1] = a.tickets;
+  a.store.markPlayed(0, t0, IDS[0]);
+  const mine = await a.play(t1); // this visitor's player: held
+  const theirs = await a.play(t1, { headers: OTHER }); // another visitor's player on the same ticket: held too
+  await mine.drop();
+  const live = await theirs.end(); // their hold ends first: counted, and its source becomes the ticket's pin
+  assert.equal(live.event, 'play');
+  assert.equal(live.pinned, undefined, 'the first answer sets the pin');
+  assert.equal(await theirs.done, 302);
+  const gone = await mine.end(); // mine ends after: the last check finds the pin (answerPin after a hold)
+  assert.equal(gone.event, 'play_gone', `the pinned answer of a dropped hold is not counted (got ${gone.event})`);
+  assert.equal(gone.pinned, true, 'logged as the pinned path');
+  assert.equal(gone.via, 'tunelio');
+  assert.equal(a.linesOf('play', t1).length, 1, 'one play: the visitor who was still waiting');
+  // A later player of the ticket is answered from the pin at once, no hold: counted, exactly as before the fix.
+  const late = await a.play(t1, { headers: B });
+  assert.equal(late.held, false, 'answered at once from the pin');
+  assert.equal(await late.done, 302);
+  const plays = a.linesOf('play', t1);
+  assert.equal(plays.length, 2, 'the pinned answer is counted');
+  assert.equal(plays[1].pinned, true);
+  assert.equal(plays[1].held, 0);
+  assert.equal(a.linesOf('play_gone', t1).length, 1, 'still only the dropped one');
 });
 
 test('#996: the tablet\'s status asks set nothing; a ticket bound to another video by a later search falls back to the last counted play', async (t) => {
@@ -191,7 +302,6 @@ test('#996: the record keeps the daily client code, never the address (as the ot
 // fail on a variant of src/server.js that removes what it guards: the minute sweep (V5), the day check (V6), the cap (V7),
 // the re-insert on each write, so the cap trims the client that asked least recently (V8), the record set before the
 // restricted and too-long answers (V1b).
-const B = { 'x-forwarded-for': '198.51.100.9' }; // a third visitor, another documentation-range address
 
 test('#996: the minute sweep drops a record at 3 h (kept at 2 h 59 m); after it the answer is the last counted play', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T12:00:00Z') }); // 06:00 in Chicago, far from the day's key change

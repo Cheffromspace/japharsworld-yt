@@ -95,7 +95,10 @@ export function draw(seed, n, other = OTHER) {
 // The loads (cs:387; tag cs:~370).
 export const LIST = 'LoadList', TRACKS = 'LoadTracks', TRACK = 'LoadTrack', NATIVE = 'LoadNative';
 const MAX_WAITS = 6; // cs:390 (the same at the tag): not-ready answers re-asked for a track
-const LOAD_GAP = 5.2; // cs:39: the string slot's gap; the copy's clock moves this much per slot (spacing; retry waits, cs:1420, are left out)
+const LOAD_GAP = 5.2; // cs:39: the string slot's gap; the copy's clock moves this much per slot (spacing). Retry waits
+// (CaptionRetryWaits, 33a5e129 cs:1424) are left out: the copy sends every retry in the next slot; the world holds the 2nd and
+// 3rd retries of an ask behind the ticket's first status answer while that is queued (the 1st as well before #1064, world
+// commit 33a5e129)
 const MAX_SELF = 2, SELF_GAP = 30; // cs:414-415: MaxSelfAsks, ccSelfGap
 // The rules, each a difference between the two variants, switchable by name (FUZZ_DROP=a,b) so each can be shown to matter.
 // `released` holds only carriedCcMode; `new` holds all the others. Lines are 071b75af's unless marked tag.

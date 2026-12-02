@@ -83,7 +83,16 @@ test('video_fail (privacy page): nothing the counter touches writes an ID: the m
 test('privacy page: the owner\'s sentence for these counts is on the page as given (2026-11-21), and the page date moved with it', () => {
   const page = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   assert.ok(page.includes('how videos were served, how many requests the service could not answer because of a fault on its side (by kind of request, such as search, play or captions), and how many different videos the service had trouble fetching or captioning (a count only; to count each video once, its ID is kept in memory for up to 6 hours and is never stored or sent), and PC or Quest'));
-  assert.match(page, /updated 2026-11-21</);
+  assert.match(page, /updated 2026-12-02</);
+});
+
+test('privacy page: the owner\'s two sentences for the captions record (Everything-is-OK#996, approved 2026-11-24) are on the page as given, in their places', () => {
+  const page = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  // The approved strings, word for word; the text around each pins where it goes in "IP addresses and limits".
+  const kept = 'after your video player asks for a video, with that room\'s ticket number and the video, for 3 hours or until the end of the day, whichever comes first (so the captions your world asks for are about the video your own player is loading, even while it is still being prepared);';
+  const use = 'The same code also lets captions follow the video your own player is loading.';
+  assert.ok(page.includes(`(so your PC's other player is sent there too); ${kept} and, for a code made from your address`), 'the kept-for clause, before the last one');
+  assert.ok(page.includes(`a daily code made from your address with a secret key. ${use} The key is random`), 'the use, after the code is named');
 });
 
 test('http_5xx: the routes are the server\'s own names, and the by-design 5xx answers are the four the code gives on purpose', () => {

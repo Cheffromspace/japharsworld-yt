@@ -5,7 +5,8 @@
 //                                                      that video's ticket answer instead (s.m3u8: as a .m3u8 ticket)
 //   GET /v1/<shard>/<n>                                ticket: 302 to the video (Tunelio HD link, or YouTube), JPEG (thumbnail sheet),
 //                                                      JSON (next page)
-//   GET /v1/<shard>/cc/<lang>                          captions for the video last played in this shard (lang: VRChat code or
+//   GET /v1/<shard>/cc/<lang>                          captions for the video the asking client's player asked for last here,
+//                                                      held or played (#996), else the one last played in this shard (lang: VRChat code or
 //                                                      "native"), with the list of the video's caption tracks (names in <lang>);
 //                                                      `lines` (cue timing) and `chunks` (readable lines with word timing,
 //                                                      src/blocks.js), from the first source in src/captionchain.js that answers
@@ -97,7 +98,9 @@ const HOME_REFUSED_MS = 5 * 60_000;
 // A video's build_route is counted once per via in this long (routeEvent): a play's /create calls fall well within it.
 const ROUTE_COUNT_MS = 3600_000;
 
-export function createApp({ config = defaults, store, youtube = defaultYoutube, captions, playback, tunelio, alert, relay, api, sheetOpts, metrics, probe, adaptive, slots, home, channels, spend, allowance, log = console.log } = {}) {
+export function createApp({ config = defaults, store, youtube = defaultYoutube, captions, playback, tunelio, alert, relay, api, sheetOpts, metrics, probe, adaptive, adaptiveFetch, slots, home, channels, spend, allowance, log = console.log } = {}) {
+  // adaptiveFetch: the default Adaptive's fetch for its codec reads of a build's first bytes (tests give a local fake:
+  // npm test is offline, Everything-is-OK#1035; a fake build's real-looking URL was fetched on every run until 2026-11-23).
   // Recent events for /ops/events, redacted as they are kept.
   const ring = new EventRing();
   const rawLog = log;
@@ -170,7 +173,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   } catch (err) { logJson({ event: 'speed_seed_failed', message: String(err?.message ?? err).slice(0, 200) }); }
   const today = () => dayOf(Date.now(), config.metricsTz);
   adaptive ??= new Adaptive({
-    playback, log: logJson, onEvent: (k) => metrics.inc('adaptive', k), holdMs: config.adaptiveHoldMs, directSeconds: config.adaptiveDirectSeconds,
+    playback, log: logJson, ...(adaptiveFetch ? { fetcher: adaptiveFetch } : {}), onEvent: (k) => metrics.inc('adaptive', k), holdMs: config.adaptiveHoldMs, directSeconds: config.adaptiveDirectSeconds,
     base: `${config.publicUrl}/hls`, switching: config.adaptiveSwitch, start: config.adaptiveStart, startSeconds: config.adaptiveStartSeconds,
     startMid: config.adaptiveStartMid, startStepSeconds: config.adaptiveStartStepSeconds,
     stateFile: config.metricsPath ? join(dirname(config.metricsPath), 'adaptive-live.json') : null, androidNoAv1: config.homeAndroid,
@@ -188,7 +191,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     dailyBuilds: config.homeDailyBuilds, dailyMb: config.homeDailyMb, hourBuilds: config.homeHourBuilds, hourMb: config.homeHourMb,
     hourMbExemptSeconds: config.homeHourMbExemptHours * 3600, startGapMs: config.homeStartGapMs, av1GapMs: config.homeAv1GapMs,
     itemMaxMb: config.homeItemTooBig === 'tunelio' ? config.homeItemMaxGb * 1000 : 0, keepHours: config.homeKeepHours, maxGb: config.homeMaxGb, freeFloorGb: config.homeFreeFloorGb, readyMs: config.homeReadyMs,
-    segmentHoldMs: config.homeSegmentHoldMs,
+    segmentHoldMs: config.homeSegmentHoldMs, idleMs: config.homeIdleMs ?? 0,
     startPrecise: config.homeAndroidGrowing, seekWant: config.homeSeekWant, tz: config.metricsTz, log: logJson, onEvent: (k, d) => { metrics.inc('home', k); if (k === 'ready') metrics.inc('home_start_s', secondsBucket(d.ms)); if (k === 'failed') videoFails.count('home', d?.id); } });
   if (home.enabled) setInterval(() => home.sweep(), 10 * 60_000).unref();
   channels ??= new ChannelSlots({ monitorDb: config.monitorDb, baked: new URL('../monitor/channels.json', import.meta.url),
@@ -286,6 +289,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     // pcYoutube's marks hold a client code (Everything-is-OK#782): gone when their window ends, and at the day's key
     // change at the latest (a new day's code never matches one, so nothing changes for anyone).
     for (const [k, v] of pcYoutube) if (v.until <= now || v.day !== ipKeys.day) pcYoutube.delete(k);
+    for (const [k, v] of playerAsked) if (now - v.at >= CAPTION_ASKED_MS || v.day !== ipKeys.day) playerAsked.delete(k); // #996
     pruneCaptions(now);
   }
   setInterval(sweep, 60_000).unref();
@@ -759,7 +763,11 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     // "load balance home and tunelio ... while not blowing up either").
     if (config.tunelioBusyBuilds > 0 && (playback.building?.() ?? 0) >= config.tunelioBusyBuilds) return 'tunelio_busy';
     // Long, unless home already found its keyframes uneven (src/home.js giveUp): then Tunelio while the pacer allows.
-    if ((data.seconds ?? 0) >= config.homeLongMinutes * 60 && !home.isUneven?.(data)) return 'long';
+    // A Quest's ask (a .m3u8 ticket that stays on a growing home playlist, HOME_ANDROID_GROWING) still goes home when the
+    // video's last session was dropped only because nobody used it (src/home.js wasIdle, Everything-is-OK#1069): before
+    // that drop the Quest would have had the kept copy. A PC's ask still skips 'long', so it doesn't build again.
+    const growingOk = hlsTicket && config.homeAndroid && config.homeAndroidGrowing && home.wasIdle?.(data);
+    if ((data.seconds ?? 0) >= config.homeLongMinutes * 60 && (!home.isUneven?.(data) || growingOk)) return 'long';
     const p = adaptive.pacer?.check?.();
     if (p && !p.ok) return 'pacer';
     // Over a spend limit (src/spend.js): home instead of a new paid build. A Tunelio build already there is still used.
@@ -816,6 +824,27 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // UA, then gets youtube.com too. The minute sweep drops a mark when its window ends or the day's key changes, whichever
   // comes first (Everything-is-OK#782): it holds a client code, and the privacy page lists how long.
   const pcYoutube = new Map();
+  // Everything-is-OK#996: the video ticket each client's player asked for last in a shard ("shard:code" → { n, id, at,
+  // day }), so a caption ask from that client is answered about it while its play is still held. The world asks for the
+  // list as soon as its player starts loading (cs:3373) and gives up on the third answer for another ticket (cs:3645);
+  // the shard's lastPlayed is only set when a play's answer goes out, after a hold of up to 90 s (2026-11-22 on staging:
+  // held 30 s, three asks answered about the previous video, a false "No captions"). Per client, not per shard: the
+  // world's caption ask is about the ticket its OWN player loaded (cs:3343, cs:3362), and another visitor's player
+  // asking an older ticket (a straggler) must not move it (the captions test's seed 1016). Replaced only by that
+  // client's next player request: a hold ending later does not move it (a dropped one is not counted either since
+  // #1029, which kept it off lastPlayed, the answer of clients with no record). Memory only; the minute sweep
+  // drops a record after CAPTION_ASKED_MS, or when the day's key changes (it holds a client code, as pcYoutube does).
+  const playerAsked = new Map();
+  const CAPTION_ASKED_MS = 3 * 3600_000;
+  const CAPTION_ASKED_MAX = 5000;
+  function notePlayerAsked(req, shard, n, id) {
+    const code = clientKey(req);
+    if (!code) return;
+    const k = `${shard}:${code}`;
+    playerAsked.delete(k); // re-inserted last, so the oldest come first when the cap trims
+    playerAsked.set(k, { n, id, at: Date.now(), day: ipKeys.day });
+    if (playerAsked.size > CAPTION_ASKED_MAX) for (const old of playerAsked.keys()) { playerAsked.delete(old); if (playerAsked.size <= CAPTION_ASKED_MAX) break; }
+  }
   function pinned(key, data, { touch = true } = {}) {
     if (!config.ticketPin) return null;
     const p = pins.get(key);
@@ -1229,7 +1258,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     if (refused?.id === t.data.id && refused.until > Date.now()) return 'too_long';
     // A ticket being played reports the source its players were given (TICKET_PIN), not a new decision.
     const pin = pinned(pinKey(shard, n, hlsTicket, 'avpro'), t.data, { touch: false });
-    if (pin?.session) return { v: API, shard, t: n, room: roomQuality(shard), ...homeStatus(pin.session), ...meta(t.data) };
+    // A tablet shown a home session counts as using it (#1069): its Play may come next.
+    if (pin?.session) { home.used?.(pin.session); return { v: API, shard, t: n, room: roomQuality(shard), ...homeStatus(pin.session), ...meta(t.data) }; }
     if (pin) {
       const st = playback.status(t.data, { warm: false, quality: pin.quality, hls: pin.hls });
       if (pin.mode) st.plan = pin.mode;
@@ -1241,7 +1271,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     const hq = homeQuality(shard, t.data);
     const hw = hlsTicket && !config.homeAndroid ? null : homeWhy(t.data, hq, hlsTicket);
     const hs = hw ? homeKeep(t.data, hq, startHome(shard, t.data, hq, hw)) : null;
-    if (hs && hs.state !== 'failed' && !leaveHome(hs, hlsTicket, { count: false })) return { v: API, shard, t: n, room: roomQuality(shard), ...homeStatus(hs), ...meta(t.data) };
+    if (hs && hs.state !== 'failed' && !leaveHome(hs, hlsTicket, { count: false })) { home.used?.(hs); return { v: API, shard, t: n, room: roomQuality(shard), ...homeStatus(hs), ...meta(t.data) }; }
     if (hlsTicket && playback.tooLong?.(t.data.id)) return 'too_long';
     let c = await choice(shard, t.data);
     if (hlsTicket && !t.data.live) c = hlsChoice(c); // live: the watch link, as on a plain ticket (world #270)
@@ -1327,6 +1357,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
         if (hlsTicket && body?.state === 'youtube' && overOwnLimit(body.reason)) return dailyLimitAnswer(res, kind, shard, n, t, body.reason);
         return json(res, 200, body);
       }
+      // #996: whatever this player is answered below, a caption ask from its client is about this ticket from now on.
+      notePlayerAsked(req, shard, n, t.data.id);
       // A player (VRChat's resolver, then AVPro). The resolver gives up after 20 s, so it is held only briefly and
       // then told "this is not a video" (a plain page), which makes VRChat hand the URL straight to AVPro.
       const resolver = kind === 'ytdlp';
@@ -1341,6 +1373,20 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       const started = Date.now();
       const key = pinKey(shard, n, hlsTicket, kind, android || questResolver);
       const waited = { home: false }; // this request held on a home session already (hs, slow or the race)
+      // Everything-is-OK#1029: a play is counted only when its answer can still reach the player. A held request whose
+      // player left first (the room picked another video, or the player's own retry replaced it) is not counted and not
+      // logged as a play: else the shard's lastPlayed went BACK to the abandoned video when its hold ended after the new
+      // one's, and the caption route answered a visitor without a player record of their own about it (localhost probe,
+      // 2026-11-23, verifier-props-b claim 11). `req.socket.destroyed`, as raceHome's check: true only once this
+      // connection is closed or reset, so no answer can reach anyone; a slow but live player keeps its socket open, and
+      // nothing here sets a timeout that would close a waiting one. Whether a player's drop reaches this socket through
+      // Caddy (which closes its upstream connection then, inferred) is not known yet (#1029's staging proof); if it
+      // doesn't, the play is counted as before. Nothing is written back: the socket is gone.
+      const gone = (via, held, pinned = false) => {
+        if (!req.socket.destroyed) return false;
+        logJson({ event: 'play_gone', shard, n, id: t.data.id, via, client: kind, held, ...(pinned ? { pinned } : {}) });
+        return true;
+      };
       const answerPin = (pin, held = 0) => {
         if (resolver && pin.playlist) {
           // A playlist behind the ticket: sent on at once, as when it was first answered, so AVPro asks itself.
@@ -1349,8 +1395,10 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
           return res.end(body);
         }
+        if (gone(pin.via, held, true)) return; // #1029: nobody to answer, so nothing counted, used or warmed
         store.markPlayed(shard, n, t.data.id);
         captions.warm?.(t.data.id);
+        if (pin.session) home.used?.(pin.session); // a player sent to a home session again (#1069)
         logJson({ event: 'play', shard, n, id: t.data.id, via: pin.via, reason: pin.reason, client: kind, held, pinned: true, ua: String(req.headers['user-agent'] ?? '').slice(0, 80) });
         countPlay(shard, t.data, { via: pin.via, reason: pin.reason, location: pin.location }, playPlatform(req.headers['user-agent'], hlsTicket));
         res.writeHead(302, { location: pin.location, 'cache-control': 'no-store' });
@@ -1755,6 +1803,10 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
         return res.end(body);
       }
+      // #1029: the player left during the hold. Returns before everything below: no markPlayed, no warm, no `play` line or
+      // countPlay, no ticket_timeout, no pcYoutube mark, no home.used (#1069), no lastAnswer and no pin (the next player
+      // that is still there sets its own; the build is shared, so that costs nothing). ticket_hold_ms above still counts it.
+      if (gone(where.ready === false ? 'youtube' : where.via, held)) return;
       store.markPlayed(shard, n, t.data.id);
       // Warm the original-language captions (free sources only) so the overlay is ready when people look for it.
       captions.warm?.(t.data.id);
@@ -1772,6 +1824,10 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
         } else if (via !== 'youtube') pcYoutube.delete(`${shard}:${n}:${clientKey(req)}`);
       }
       countPlay(shard, t.data, { via, reason, location }, playPlatform(req.headers['user-agent'], hlsTicket));
+      // Handed to a player: its idle time starts again (#1069). Here, where the answer goes out, not in homeWhere: a PC
+      // ask that leaveHome then sends to Tunelio got nothing from the session and must not keep it alive (the review
+      // before the verifier, 2026-11-27: each new PC ask of the video extended an unused build by the whole window).
+      if (via === 'home' && where.session) home.used?.(where.session);
       lastAnswer.set(shard, { n, via, reason, quality: where.session?.quality ?? c?.quality, hls: where.session ? true : c?.hls, mode: c?.mode });
       if (warmed.delete(`${shard}:${t.data.id}`)) metrics.inc('warm_played');
       if (config.ticketPin && via !== 'youtube' && !codecUnread && !rungPending) {
@@ -1824,16 +1880,28 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     else { metrics.inc('cc_list'); metrics.inc('cc_list_lang', raw === 'native' ? 'native' : normalizeLang(raw)); }
     if ((byTrack && typeof captions.track !== 'function') || (listOnly && typeof captions.tracks !== 'function')) { metrics.inc('cc_unavailable', 'no_tracks'); return fail(res, 404, 'no_tracks', 'Caption tracks are not available.'); }
     const lang = byTrack || listOnly ? normalizeLang(url.searchParams.get('l')) : raw === 'native' ? 'native' : (Object.hasOwn(LANGS, raw) ? raw : normalizeLang(raw));
-    const last = store.lastPlayed(shard);
+    // #996: the ticket this client's player asked for last (held or counted), while its ticket still names that video
+    // (tickets are bound again by later searches); else the shard's last counted play, as before.
+    const mine = playerAsked.get(`${shard}:${clientKey(req)}`);
+    const minesTicket = mine ? store.get(shard, mine.n) : null;
+    const asked = minesTicket?.kind === 'video' && minesTicket.data.id === mine.id ? mine : null;
+    const played = store.lastPlayed(shard);
+    const last = asked ? { n: asked.n, videoId: asked.id } : played;
     if (!last) { metrics.inc('cc_unavailable', 'nothing_playing'); return fail(res, 404, 'nothing_playing', 'Nothing from search has played here yet.'); }
+    // Logged only when the answer is about another ticket than the last counted play (the tester's line beside a held play).
+    const held = asked && (asked.n !== played?.n || asked.id !== played?.videoId)
+      ? (reason) => logJson({ event: 'captions_held', shard, n: asked.n, id: asked.id, kind: byTrack ? 'track' : listOnly ? 'tracks' : raw === 'native' ? 'native' : 'list', held: Date.now() - asked.at, reason })
+      : null;
     try {
       const c = byTrack ? await captions.track(last.videoId, Number(raw), lang) : listOnly ? await captions.tracks(last.videoId, lang) : await captions.get(last.videoId, lang);
+      held?.(c.available ? null : c.reason ?? 'none');
       if (!c.available) metrics.inc('cc_unavailable', c.reason ?? 'none');
       else if (byTrack) metrics.inc('cc_track_lang', String(c.key ?? '').replace(/-orig$/, ''));
       if (!c.available && c.reason === 'temporarily_unavailable') videoFails.count('captions', last.videoId);
       return json(res, 200, { v: API, shard, t: last.n, ...c });
     } catch (err) {
       log(JSON.stringify({ at: new Date().toISOString(), event: 'captions_error', id: last.videoId, lang, message: errorLine(err) }));
+      held?.('failed');
       metrics.inc('cc_unavailable', 'failed');
       videoFails.count('captions', last.videoId);
       return fail(res, 502, 'captions_failed', 'Captions are not available right now.');
@@ -2034,7 +2102,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     }
   }
   // kept(): everything that remembers a visitor past the request, for the tests that check no raw IP is in it.
-  const kept = () => ({ hits, ticketHits, playerHits, lookupWarms, outcomeHits, allowance, spend, adaptive, playback, pcYoutube });
+  const kept = () => ({ hits, ticketHits, playerHits, lookupWarms, outcomeHits, allowance, spend, adaptive, playback, pcYoutube, playerAsked });
   return Object.assign(handler, { relay, checkWorkers, sweep, metrics, probe, refusals, home, kept, logJson });
 }
 

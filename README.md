@@ -34,13 +34,18 @@ This service works within that rule:
 - **Shards.** Each instance picks a shard at random (synced), so instances rarely share tickets.
 - **Pinning.** A video ticket that has been played is pinned for `PIN_HOURS` and skipped when tickets are
   handed out, so late joiners loading the synced ticket get the same video.
-- **Captions.** `GET /v1/<shard>/cc/<lang>` returns captions for the video last played in that shard, in the
-  visitor's language, plus `tracks`: every caption track the video has (uploader tracks first, then auto
-  captions), named in `<lang>`. `GET /v1/<shard>/cc/<i>` returns track *i* of that list (the tablet's picker).
-  `lang` is a VRChat client language or `native`. The response carries the ticket `t` so the world can check
-  it matches what's on the screen. Captions come from the first source in a chain that answers
-  (`src/captionchain.js`): a relay worker's yt-dlp on a residential connection (free, and YouTube's json3 carries
-  the start of every word in auto-generated tracks), yt-dlp on this server when `CAPTION_LOCAL_YTDLP=on` (or
+- **Captions.** `GET /v1/<shard>/cc/<lang>` returns captions for the video the asking visitor's own video player asked
+  for last in that shard, while it is still being prepared too (Everything-is-OK#996: the world asks as soon as its
+  player starts loading, and a play can be held for up to 90 s), or, when that visitor's player has asked nothing (or
+  the ticket now holds another video), for the video last played in that shard (a play counts when its answer goes out
+  to the player; a held play whose player left first, as when the room picked another video, is not counted and logs
+  `play_gone` instead of `play`, Everything-is-OK#1029); in the visitor's language, plus
+  `tracks`: every caption track the video has (uploader tracks first, then auto captions), named in `<lang>`.
+  `GET /v1/<shard>/cc/<i>` returns track *i* of that list (the tablet's picker). `lang` is a VRChat client language
+  or `native`. The response carries the ticket `t` so the world can check it matches what's on the screen.
+  Captions come from the first source in a chain that answers (`src/captionchain.js`): a relay worker's yt-dlp on a
+  residential connection (free, and YouTube's json3 carries the start of every word in auto-generated tracks),
+  yt-dlp on this server when `CAPTION_LOCAL_YTDLP=on` (or
   without a Tunelio key), then Tunelio's `/transcript` (6 credits per track, segment timing only). Every answer
   has the same shape: `lines` (cue timing, as before) and `chunks` (readable lines of about 42 characters, broken
   at sentences, clauses and pauses, each with the time and position of every word; `src/blocks.js`), plus
@@ -364,7 +369,21 @@ ahead of the captions), so a player is held up to `HOME_SETTLE_SECONDS` (10) whe
 by then, and gets the finished playlist (`home`/`settled`; `home_first_segment` logs where each session's first
 player started). A video of `HOME_STAY_HOURS` (3) or longer keeps a PC player on its growing home playlist rather than
 sending it to Tunelio for a seek bar (`home`/`stayed`; a Quest's `.m3u8` ticket follows `HOME_ANDROID_GROWING`; Everything-is-OK#577,
-2026-11-06: players of 10-12 h videos were held 72-90 s for Tunelio builds that then failed). Sessions are saved
+2026-11-06: players of 10-12 h videos were held 72-90 s for Tunelio builds that then failed). A growing session a PC
+player was moved off (to Tunelio, kept for a Quest with `HOME_ANDROID_GROWING`; a PC visitor's tablet status of the
+video starts and marks it the same way, with no play) that no player has fetched anything from
+is dropped, when `HOME_IDLE_SECONDS` is set (default 0 = off since 2026-11-28, while the owner decides the late-Quest
+trade-off below; staging sets 30), that many seconds after it was last handed to a player (a home answer or pin) or shown on a tablet's
+status: the worker's next upload gets 410, so it kills ffmpeg, stops downloading and uploading, and keeps no half copy;
+its stream slot frees at once and its files go (`home_idle`, `home`/`idle`; Everything-is-OK#1069, staging 2026-11-27: a
+2 h 19 min build uploaded for minutes with no fetch at all). One fetch exempts a session for good, so a paused player is
+never cut off. A stopped build counts its EXPECTED MB against the day (length × 0.57 MB/s, the 1080p rate, at every quality, so a
+720p build counts 1.5× its own estimate; on staging 1.6-2.1× its real size, a deliberate safe-side count) and stays in the hour (at its quality's rate); a Quest's next ask builds the video
+at home again, growing (from 0, no seek bar until it ends, not in step with the room: the trade-off the owner is
+deciding, Everything-is-OK#1074), a PC's still goes to Tunelio. That rebuild takes the stopped build's MB over in the hour (one expected
+build of the video, counted from the rebuild, never two), while the day counts both, the stopped build at its expected
+MB and the rebuild at its real MB, on the same safe side (two downloads, one expected build in the hour: repeated cycles
+are held by `HOME_HOUR_BUILDS`, the start gap and the day caps). Sessions are saved
 next to their files and reloaded on restart (a deploy doesn't cut plays off, and the worker retries its uploads through
 it); the day's use is saved too. Files are kept `HOME_KEEP_HOURS`, oldest finished first out above `HOME_MAX_GB`
 (8 GB), never one that is building or was fetched by a player in the last 5 minutes (`home_evict` logs each one,
@@ -495,6 +514,6 @@ A forced `daily_limit` refuses every video, already-built and pinned ones too, w
 
 ```sh
 npm install
-npm test
+npm test             # offline: test/netguard.mjs fails a test (or, outside a test, its file) that connects to another host
 node src/server.js   # http://127.0.0.1:8790
 ```

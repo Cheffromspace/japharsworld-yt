@@ -16,7 +16,8 @@
 //
 // A session is one video at one quality: building until its first playlist with a segment arrives, then ready
 // (playable while the rest uploads), ended once the playlist has ENDLIST and every segment it lists is here. Sessions
-// are saved next to their files (meta.json) and reloaded on start, so a deploy doesn't cut plays off; the daily use is
+// are saved next to their files (meta.json), with when a player last fetched from them, and reloaded on start, so a
+// deploy doesn't cut plays off, a paused one included (Everything-is-OK#1011); the daily use is
 // saved too (day.json), so it doesn't reset the cap. Files stay keepHours, oldest finished first out above maxGb
 // (8 GB: 1080p sessions are 0.6–1.6 GB and the Linode's / is 25 GB, 2026-10-25), never one building or being played;
 // a build counts its expected size against maxGb from its start (#expectedMb), so room is made before it grows.
@@ -63,6 +64,11 @@ export const SHORT_S = 10;
 // A session a player fetched from this recently is being played: the sweep leaves it alone. Players fetch a segment
 // every few seconds, and a paused one picks up where it was.
 const PLAYING_MS = 5 * 60_000;
+// A player's fetches reach meta.json at most this often (file()), and all of them on shutdown (flush()): a restart then
+// knows who was watching (Everything-is-OK#1011, 2026-11-23: #load gave every reloaded session "never fetched", so a
+// start in the next 5 minutes could evict a copy under a paused player). After a crash (no flush) the last fetch read
+// back can be up to this much old. One ~200-byte write per 30 s per session being played, whatever the player count.
+const GET_SAVE_MS = 30_000;
 // A 1080p home session's MB per second of video, the high end measured (0.46–0.57, 2026-10-26: a 4.1 h mix, 8404 MB):
 // what a build counts against maxGb before its first segments say better (#expectedMb).
 export const MB_PER_SECOND = 0.57;
@@ -73,11 +79,40 @@ export const MB_PER_SECOND_AT = { '1080p': MB_PER_SECOND, '720p': 0.38 };
 export const mbPerSecond = (quality) => MB_PER_SECOND_AT[quality] ?? MB_PER_SECOND;
 const FREE_CHECK_MS = 5_000; // a build's uploads look at the disk's free space at most this often
 
+// Unused builds (idleMs, HOME_IDLE_SECONDS; Everything-is-OK#1069, coordinator's call 2026-11-27). OFF by default (0)
+// since 2026-11-28: the coordinator's call after the owner's "I really don't like someone having an out of sync video"
+// (a Quest asking after a drop gets a fresh growing build, from 0, not in step with the room; the choice is the owner's,
+// card Everything-is-OK#1074); staging sets 30 to keep collecting data. With idleMs 0, #unused is always false, so
+// nothing below happens (no 410, no idle mark, no hour tag). With it set: with
+// HOME_ANDROID_GROWING a PC player moved off a growing session to Tunelio (markUneven) leaves the session building for a
+// Quest that may be on it, and nothing stopped it when there was none (a PC visitor's tablet status marks it too: below). Staging 2026-11-27 19:23Z: a 2 h 19 min 1080p
+// build kept downloading and uploading the whole video, holding the home line's upload (~12 MB/s), with no player ever
+// fetching from it. "Moved off" is wider than a play: a PC visitor's tablet status of a long video starts the home build
+// and, once it is ready, marks it the same way (src/server.js tabletStatus → leaveHome with count:false → markUneven), so
+// a PC visitor who only looked at the video on the tablet leaves a build that is dropped too (verifier-unused1, M3:
+// two PC tablet polls and no play → 410, home_idle). So a session a PC was moved off, that no player has fetched anything from (not one playlist or
+// segment: one fetch exempts it for good, so a paused player or a long buffer never looks idle), still uploading and
+// not held for (settle), is dropped idleMs after the later of the move, its ready time and the last time it was handed
+// to anyone (a home answer or pin sent to a player, a tablet status that returned it: used()). Decided at the worker's next upload, which gets 410:
+// the worker kills ffmpeg (its YouTube download stops with it), keeps no half copy in its cache and frees its stream.
+// 30 s (staging's setting, and the default until 2026-11-28; coordinator, 2026-11-27): a Quest handed the playlist fetched it 24 ms later
+// (staging 2026-11-27 18:25:26Z), a settle hold keeps the session (endWaiters; a settle that timed out leaves its
+// endWaiter behind, older than #1069, so such a session is never dropped: the safe side, verifier-unused1 L1), and every hand-out starts the window
+// again. Shorter saves more of the YouTube download, which runs ahead of the upload: on the dev PC (40-70 MB/s down,
+// ~12 up) both 60 s stops on staging came after ffmpeg had already finished (a 52 min and a 2 h 1080p video, 20:09Z and
+// 20:13Z), so they saved only upload (~0.25 and ~2 GB), while two 15 s stops ended the download part way (~0.8 GB of
+// ~3.8 GB, 20:24Z and 20:25Z). At 30 s, 1 of 3 stops ended it part way (20:36Z); the other two, 1 h 28-1 h 31 videos of
+// ~1.5-1.7 GB, came after it had finished (22:55Z, 23:01Z), so on this line a 30 s stop mostly saves upload. Too early costs at most a rebuild: the Quest's next ask builds it again (wasIdle).
+// Dropped, not failed: nothing is wrong with the video or the worker, so the next play may build it again at once
+// (a failed session blocks that for RETRY_MS), and its files go. The video is remembered as dropped this way
+// (wasIdle) for keepHours, so a Quest's next ask builds it at home again although it is marked uneven (src/server.js
+// homeWhy); a PC's still goes to Tunelio, so there is no loop.
+
 export class Home {
   constructor({ relay, dir, base = 'https://yt.japharsworld.com/home', enabled = false, dailyBuilds = 40, dailyMb = 10_000,
-    hourBuilds = 0, hourMb = 0, hourMbExemptSeconds = 0, startGapMs = 0, av1GapMs = 0, av1HourBuilds = 4, refusedRecently = () => false, itemMaxMb = 0, keepHours = 12, maxGb = 8, freeFloorGb = 0, freeMb = null, readyMs = 30_000, segmentHoldMs = 20_000, startPrecise = false, seekWant = false, tz = 'America/Chicago',
+    hourBuilds = 0, hourMb = 0, hourMbExemptSeconds = 0, startGapMs = 0, av1GapMs = 0, av1HourBuilds = 4, refusedRecently = () => false, itemMaxMb = 0, keepHours = 12, maxGb = 8, freeFloorGb = 0, freeMb = null, readyMs = 30_000, segmentHoldMs = 20_000, startPrecise = false, seekWant = false, idleMs = 0, tz = 'America/Chicago',
     now = () => Date.now(), log = () => {}, onEvent = () => {} }) {
-    Object.assign(this, { relay, dir, base, enabled, dailyBuilds, dailyMb, hourBuilds, hourMb, hourMbExemptSeconds, startGapMs, av1GapMs, av1HourBuilds, refusedRecently, itemMaxMb, keepHours, maxGb, freeFloorGb, readyMs, segmentHoldMs, startPrecise, seekWant, tz, now, log, onEvent });
+    Object.assign(this, { relay, dir, base, enabled, dailyBuilds, dailyMb, hourBuilds, hourMb, hourMbExemptSeconds, startGapMs, av1GapMs, av1HourBuilds, refusedRecently, itemMaxMb, keepHours, maxGb, freeFloorGb, readyMs, segmentHoldMs, startPrecise, seekWant, idleMs, tz, now, log, onEvent });
     // The disk's free MB where the sessions are (injectable for tests); Infinity when it can't be read.
     this.freeMb = freeMb ?? (() => { try { const f = statfsSync(this.dir); return (f.bavail * f.bsize) / 1e6; } catch { return Infinity; } });
     this.freeCheckedMs = 0;
@@ -90,6 +125,7 @@ export class Home {
     this.recent = [];
     this.lastStartMs = -Infinity;
     this.uneven = new Map(); // video id → until (ms): its home playlist grew, so long plays of it go to Tunelio (giveUp)
+    this.idle = new Map(); // video id → until (ms): its session was dropped unused (#1069), see wasIdle
     if (dir && enabled) { this.loading = true; this.#load(); this.loading = false; }
   }
 
@@ -103,6 +139,11 @@ export class Home {
     try {
       for (const [id, until] of Object.entries(JSON.parse(readFileSync(join(this.dir, 'uneven.json'), 'utf8')))) {
         if (until > this.now()) this.uneven.set(id, until);
+      }
+    } catch { /* none */ }
+    try {
+      for (const [id, until] of Object.entries(JSON.parse(readFileSync(join(this.dir, 'idle.json'), 'utf8')))) {
+        if (until > this.now()) this.idle.set(id, until);
       }
     } catch { /* none */ }
     let dropped = 0;
@@ -126,6 +167,12 @@ export class Home {
         }
         if (s.state !== 'ready') throw new Error('never ready');
         if (this.#stale(s)) throw new Error('stream gone');
+        // Its last fetch comes back from meta.json (#session). A meta.json from before Everything-is-OK#1011 has none:
+        // counted as played from the restart, as a cut_short one is, so the deploy that brings the field cuts no paused
+        // play off. Every meta.json written since has it (0 when nobody fetched), and the stamp is written at once: a
+        // crash before the first clean shutdown would otherwise read "no field" again and stamp it again (service-home1's
+        // probe, 2026-11-23). So this is that one restart only.
+        if (m.lastGetMs == null) { s.lastGetMs = this.now(); this.#saveMeta(s); }
         this.sessions.set(`${s.id}@${s.quality}`, s);
         this.byToken.set(s.token, s);
       } catch { rmSync(folder, { recursive: true, force: true }); dropped++; }
@@ -137,7 +184,12 @@ export class Home {
     return { token: f.token, id: f.id, quality: f.quality, seconds: f.seconds ?? 0, worker: f.worker ?? null, state: 'building',
       startedMs: f.startedMs ?? this.now(), readyMs: 0, endedMs: 0, lastPutMs: f.lastPutMs ?? 0, ended: false, mb: 0, segments: 0,
       listed: [], listedSeconds: 0, stored: new Set(), reason: null, waiters: [], endWaiters: [], segmentWaiters: new Map(),
-      firstSegmentMs: 0, firstServed: null, lastGetMs: 0, why: f.why ?? null, want: null, last: -1 };
+      firstSegmentMs: 0, firstServed: null, lastGetMs: f.lastGetMs ?? 0, why: f.why ?? null, want: null, last: -1,
+      // #1069: when a PC player (or a PC visitor's tablet status) was moved off it (markUneven; saved, so a restart keeps it), and when it was last handed
+      // to anyone (used(); not saved: a reloaded session gets a whole idleMs from the restart).
+      leftMs: f.leftMs ?? 0, handedMs: this.now(),
+      // What meta.json holds now (#saveMeta), so each throttle compares with what a restart would read back.
+      putSavedMs: f.lastPutMs ?? 0, getSavedMs: f.lastGetMs ?? 0 };
   }
 
   // Not finished, and no upload for STALE_MS: nothing will arrive any more.
@@ -145,18 +197,34 @@ export class Home {
 
   // The session's why (server.js startHome) is saved with it, so leaveHome still knows a reloaded long play.
   save(s) { this.#saveMeta(s); }
+  // Written to meta.json.tmp and renamed over meta.json, as #write does for the media: a meta.json cut short by a crash
+  // would make #load delete the whole folder, and since #1011 it is written all through a play, not only while uploading.
+  // A leftover meta.json.tmp is never read; a folder with only that has no meta.json and goes on load, as before. Sync and
+  // caught: a failed write (the folder gone) never fails the upload or the player's fetch that caused it.
   #saveMeta(s) {
     const meta = { id: s.id, quality: s.quality, seconds: s.seconds, worker: s.worker, startedMs: s.startedMs, lastPutMs: s.lastPutMs,
-      why: s.why ?? null, ...(s.state === 'failed' ? { state: 'failed', reason: s.reason, endedMs: s.endedMs } : {}) };
-    try { writeFileSync(join(this.dir, s.token, 'meta.json'), JSON.stringify(meta)); s.metaSavedMs = this.now(); } catch { /* folder gone */ }
+      lastGetMs: s.lastGetMs, why: s.why ?? null, ...(s.leftMs ? { leftMs: s.leftMs } : {}), ...(s.state === 'failed' ? { state: 'failed', reason: s.reason, endedMs: s.endedMs } : {}) };
+    const path = join(this.dir, s.token, 'meta.json');
+    try {
+      writeFileSync(`${path}.tmp`, JSON.stringify(meta));
+      renameSync(`${path}.tmp`, path);
+      s.putSavedMs = meta.lastPutMs;
+      s.getSavedMs = meta.lastGetMs;
+    } catch { /* folder gone */ }
   }
   #saveUneven() { try { writeFileSync(join(this.dir, 'uneven.json'), JSON.stringify(Object.fromEntries(this.uneven))); } catch { /* no dir */ } }
+  #saveIdle() { try { writeFileSync(join(this.dir, 'idle.json'), JSON.stringify(Object.fromEntries(this.idle))); } catch { /* no dir */ } }
   #saveDay() { this.daySavedMs = this.now(); try { writeFileSync(join(this.dir, 'day.json'), JSON.stringify(this.day)); } catch { /* no dir */ } }
   // Today's use as it grows: at most every DAY_SAVE_MS while segments arrive. A predicted playlist goes up once at the
   // start, so its MB were saved only when the next session started, and a deploy mid-build lost them (up to ~7 GB for
   // a 4 h 1080p build, 2026-10-27). flush() saves the rest on shutdown (server.js, SIGTERM).
   #saveDaySoon() { if (this.now() - this.daySavedMs >= DAY_SAVE_MS) this.#saveDay(); }
-  flush() { if (this.dir && this.enabled) this.#saveDay(); }
+  // The sessions' last fetches too (GET_SAVE_MS), so the next start knows them exactly.
+  flush() {
+    if (!(this.dir && this.enabled)) return;
+    for (const s of this.byToken.values()) if (s.lastGetMs > s.getSavedMs) this.#saveMeta(s);
+    this.#saveDay();
+  }
 
   // The day the caps count: the reporting time zone's (METRICS_TZ), the day the metrics, the dashboard and the daily
   // report use. It was the UTC date, which rolled over at 19:00 Chicago (2026-10-27: the dashboard's "today" read 0
@@ -248,8 +316,15 @@ export class Home {
     if (this.itemMaxMb > 0 && this.expectedMb(data, quality) > this.itemMaxMb) return 'big';
     if (this.hourMbExemptSeconds > 0 && (data.seconds ?? 0) >= this.hourMbExemptSeconds) return null;
     const hour = this.#hour();
-    if (this.hourMb > 0 && hour.builds > 0 && hour.mb + this.expectedMb(data, quality) > this.hourMb) return 'hour';
+    if (this.hourMb > 0 && hour.builds > 0 && hour.mb - this.#droppedHourMb(data, quality) + this.expectedMb(data, quality) > this.hourMb) return 'hour';
     return null;
+  }
+  // The hour's MB of this video's build at this quality that was dropped unused (#1069) and is still in the hour: its
+  // rebuild takes that MB over (start) instead of being charged a second time (coordinator, 2026-11-27: staging's late
+  // Quest ask at 23:04Z was refused by the hour, 13193 of 15000 MB, with the dropped build's 2999 expected MB in it).
+  #droppedHourMb(data, quality) {
+    const key = `${data.id}@${quality}`;
+    return this.recent.reduce((n, r) => n + (r.dropped === key ? r.mb : 0), 0);
   }
 
   peek(data, quality) {
@@ -280,7 +355,11 @@ export class Home {
   // PC player of the video leaves for Tunelio (src/server.js leaveHome), so the session keeps going for it (world #250,
   // 2026-10-27: three plays given up that way within 21 minutes on prod; the worker's next upload got 410 and the
   // Quest froze at the last segment it had, 45 s of seg1 404s the last time).
+  // Each session a PC was moved off (a play, or a PC visitor's tablet status: leaveHome count:false) is stamped (leftMs,
+  // #1069), also when its video was already known uneven: a Quest's
+  // new build of such a video (wasIdle) meets PC players too.
   markUneven(s) {
+    if (!s.leftMs) { s.leftMs = this.now(); this.#saveMeta(s); }
     if (this.isUneven(s)) return;
     this.uneven.set(s.id, this.now() + this.keepHours * 3600_000);
     this.#saveUneven();
@@ -291,6 +370,53 @@ export class Home {
     const until = this.uneven.get(data.id);
     if (until && until < this.now()) { this.uneven.delete(data.id); this.#saveUneven(); }
     return Boolean(until && until >= this.now());
+  }
+  // The video's last session was dropped unused (#1069) in the last keepHours: not unplayable, so a client that may play
+  // a growing home build (a Quest's .m3u8 ticket with HOME_ANDROID_GROWING) gets a home build again (src/server.js homeWhy).
+  wasIdle(data) {
+    const until = this.idle.get(data.id);
+    if (until && until < this.now()) { this.idle.delete(data.id); this.#saveIdle(); }
+    return Boolean(until && until >= this.now());
+  }
+
+  // The session was just handed to someone (a home answer or pin sent to a player, a tablet status that returned it): its idle time starts again.
+  used(s) { if (s) s.handedMs = this.now(); }
+
+  // A session a PC was moved off that nobody has used (see the top): → true when idleMs has passed.
+  #unused(s) {
+    if (!(this.idleMs > 0) || !s.leftMs || s.lastGetMs > 0 || s.ended || s.state !== 'ready' || s.endWaiters.length || s.waiters.length) return false;
+    return this.now() - Math.max(s.leftMs, s.readyMs, s.handedMs) >= this.idleMs;
+  }
+  // Dropped (see the top). The day counts the build's EXPECTED MB (#expectedMb: its length at MB_PER_SECOND, 0.57 MB/s,
+  // the 1080p rate, at EVERY quality, so a 720p build counts 1.5x its own rate's estimate, 4104 MB for 2 h where its hour
+  // entry is 2736 (verifier-unused1, M2: kept, the safe side); or its listed segments at the rate of those here), not what it really downloaded, which the server can't see:
+  // the worker's download runs ahead of its upload (40-70 MB/s down against ~12 up, the dev PC, 2026-11-27). That is a
+  // deliberate safe-side overcount (coordinator, 2026-11-27: the cap protects the home address): staging's two 60 s
+  // stops counted 1776 and 4129 MB where the real copies were ~842 and ~2565 MB, 1.6-2.1x (a whole build counts its real
+  // stored MB). A rebuild then adds its own real MB to the day: the day counts both, on the same safe side. The hour
+  // keeps the build and its expected MB, as before, but a rebuild of the same video and quality inside that hour takes
+  // those MB over rather than adding its own (blocks, start), so the hour never holds two expected builds of one video.
+  // Two real downloads then hold one expected build of MB: repeated drop/rebuild cycles are bounded by hourBuilds, the
+  // start gap and the day caps (which count both), not by the hour's MB.
+  #dropUnused(s) {
+    const t = this.now();
+    const expected = this.#expectedMb(s);
+    if (!s.cached) { const d = this.#today(); d.mb += Math.max(0, expected - s.mb); this.#saveDay(); }
+    const entry = this.recent.find((r) => r.token === s.token);
+    if (entry) entry.dropped = `${s.id}@${s.quality}`;
+    this.idle.set(s.id, t + this.keepHours * 3600_000);
+    this.#saveIdle();
+    this.onEvent('idle');
+    this.log({ event: 'home_idle', id: s.id, quality: s.quality, why: s.why ?? undefined, idleS: Math.round((t - Math.max(s.leftMs, s.readyMs, s.handedMs)) / 1000),
+      ms: t - s.startedMs, mb: Math.round(s.mb), expectedMb: Math.round(expected), segments: s.stored.size, listed: s.segments });
+    // Anyone still holding the object (a pin, a hold) sees it gone: pinned() and peek() then decide afresh.
+    s.state = 'failed';
+    s.reason = 'idle';
+    s.endedMs = t;
+    for (const [, ws] of s.segmentWaiters) for (const w of ws) w();
+    s.segmentWaiters.clear();
+    this.#wake(s);
+    this.#drop(s);
   }
 
   // A usable session for the same video at another quality, ready ones first: what a play keeps when the room's new
@@ -346,6 +472,12 @@ export class Home {
     this.#saveDay();
     // An AV1 build let through the start gap (#764): logged with how long after the last real download it started.
     if (av1 && this.startGapMs > 0 && this.now() - this.lastStartMs < this.startGapMs) this.log({ event: 'home_av1_gap', id: s.id, quality, afterMs: this.now() - this.lastStartMs });
+    // A rebuild of a build dropped unused (#1069): the dropped build's MB move to this one, so the hour holds one expected
+    // build of the video, counted from now; the dropped entry stays a build (0 MB) for hourBuilds, the gap and av1. If
+    // this build turns out a cache upload (put), they go back to the dropped entry, which did download from YouTube.
+    for (const r of this.recent) {
+      if (r.dropped === `${s.id}@${quality}` && !r.movedTo) Object.assign(r, { movedTo: s.token, movedMb: r.mb, mb: 0 });
+    }
     this.recent.push({ t: this.now(), mb: expected, token: s.token });
     this.lastStartMs = this.now();
     this.onEvent('start');
@@ -466,19 +598,22 @@ export class Home {
     for (const [file, ws] of s.segmentWaiters) if (!s.stored.has(file)) { for (const w of ws) w(); s.segmentWaiters.delete(file); }
   }
 
-  // A worker's upload. → HTTP status: 204 stored, 400 bad name or playlist, 410 no such session any more (the worker
-  // stops), 413 too large. cached: uploaded from the worker's own cache (relay/cache.js), not downloaded from YouTube,
+  // A worker's upload. → HTTP status: 204 stored, 400 bad name or playlist, 410 no such session any more, or one nobody
+  // uses (#1069; the worker stops), 413 too large. cached: uploaded from the worker's own cache (relay/cache.js), not downloaded from YouTube,
   // so it counts as a cache hit and its MB as cacheMb, not against dailyBuilds / dailyMb.
   // failed: the worker's closing playlist of a copy that isn't whole (x-media-failed, Everything-is-OK#781).
   put(token, file, body, { cached = false, failed = false } = {}) {
     const s = this.byToken.get(token);
     if (!s || s.state === 'failed') return 410;
+    if (this.#unused(s)) { this.#dropUnused(s); return 410; } // nobody uses it: the worker stops (#1069)
     if (cached && !s.cached) {
       s.cached = true;
       const d = this.#today();
       d.builds = Math.max(0, d.builds - 1);
       d.cacheHits = (d.cacheHits ?? 0) + 1;
-      // From the worker's own cache: nothing asked of YouTube, so it leaves the hour's count too.
+      // From the worker's own cache: nothing asked of YouTube, so it leaves the hour's count too. A dropped build's MB it
+      // took over (start, #1069) go back to that build.
+      for (const r of this.recent) if (r.movedTo === s.token) { r.mb = r.movedMb; delete r.movedTo; delete r.movedMb; }
       this.recent = this.recent.filter((r) => r.token !== s.token);
       // ...and gives the start gap back (Everything-is-OK#764): the gap spaces YouTube downloads from the home IP, and this
       // one asked nothing of YouTube. It runs from the last real download still in the hour instead. Staging 2026-11-13
@@ -541,8 +676,10 @@ export class Home {
     s.lastPutMs = this.now();
     if (file === 'index.m3u8') { this.#saveMeta(s); this.#saveDay(); }
     // A predicted playlist goes up once and the segments follow for minutes: lastPutMs reaches meta.json at least every
-    // 30 s, so a restart doesn't take a live stream for a dead one (STALE_MS).
-    else if (s.lastPutMs - (s.metaSavedMs ?? 0) > 30_000) this.#saveMeta(s);
+    // 30 s, so a restart doesn't take a live stream for a dead one (STALE_MS). Counted from the lastPutMs meta.json holds,
+    // not from when it was last written: a write for a fetch (file(), #1011) carries an older lastPutMs, and counting from
+    // it left a live build looking dead on reload (seed 1315 of the property test, 2026-11-23).
+    else if (s.lastPutMs - s.putSavedMs > 30_000) this.#saveMeta(s);
   }
 
   // A file for a player: { body, type } or null. A segment that isn't here yet is waited for up to segmentHoldMs while
@@ -553,6 +690,7 @@ export class Home {
     const s = this.byToken.get(token);
     if (!s || !(file === 'index.m3u8' || SEGMENT.test(file))) return null;
     s.lastGetMs = this.now();
+    if (s.lastGetMs - s.getSavedMs >= GET_SAVE_MS) this.#saveMeta(s); // who is watching survives a restart (#1011)
     if (file !== 'index.m3u8' && !s.stored.has(file) && !s.ended && s.state !== 'failed') {
       const n = segIndex(file);
       // Only a segment the playlist lists: one past the end or never listed will not come.
@@ -665,7 +803,7 @@ export class Home {
       today: { builds: d.builds, mb: Math.round(d.mb), cacheHits: d.cacheHits ?? 0, cacheMb: Math.round(d.cacheMb ?? 0) },
       cap: { builds: this.dailyBuilds, mb: this.dailyMb, storedGb: this.maxGb },
       hour: (() => { const h = this.#hour(); return { builds: h.builds, mb: Math.round(h.mb), capBuilds: this.hourBuilds, capMb: this.hourMb }; })(),
-      limit: this.enabled ? this.limit() : null, startGapS: Math.round(this.startGapMs / 1000), av1GapS: this.av1GapMs / 1000, hammering: this.enabled ? this.hammering() : null, hourMbExemptS: this.hourMbExemptSeconds, itemMaxMb: this.itemMaxMb,
+      limit: this.enabled ? this.limit() : null, startGapS: Math.round(this.startGapMs / 1000), idleS: this.idleMs / 1000, av1GapS: this.av1GapMs / 1000, hammering: this.enabled ? this.hammering() : null, hourMbExemptS: this.hourMbExemptSeconds, itemMaxMb: this.itemMaxMb,
       building: all.filter((s) => s.state === 'building').length, ready: all.filter((s) => s.state === 'ready' && !s.ended).length,
       // A session ended as done and then failed (an old worker's late failure mark) counts once, as failed (verifier L6).
       ended: all.filter((s) => s.ended && s.state !== 'failed').length, failed: all.filter((s) => s.state === 'failed').length,

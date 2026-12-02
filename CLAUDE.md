@@ -11,9 +11,9 @@ setup); `claude/` holds the design docs: `metrics.md`, `monitoring.md` (Grafana 
 
 ```sh
 npm install
-npm test                                   # node --test test/*.test.js
-node --test test/server.test.js            # one file
-node --test --test-name-pattern="privacy" test/metrics.test.js   # one test
+npm test                                   # node --import ./test/netguard.mjs --test test/*.test.js (offline: a connection out fails the test, or its file; self-test test/netguard.test.js)
+node --import ./test/netguard.mjs --test test/server.test.js            # one file
+node --import ./test/netguard.mjs --test --test-name-pattern="privacy" test/metrics.test.js   # one test
 node src/server.js                         # http://127.0.0.1:8790 (data/ for SQLite files)
 cd monitor && python -m unittest test_slotmon   # the Python link monitor's tests
 node tools/grafana.mjs build              # regenerate the reviewed copies in grafana/*.json
@@ -45,7 +45,7 @@ Before any push:
    branches drift apart again).
 
 What a deploy does (`deploy/update.sh`): it decides what to restart from the changed paths. Commits touching only
-`docs/`, `monitor/`, `relay/`, `metrics/`, `public/`, `test/`, `tools/`, `claude/`, `grafana/`, `infra-check/`,
+`docs/`, `monitor/`, `relay/`, `metrics/`, `public/`, `test/`, `tools/`, `claude/`, `.claude/`, `grafana/`, `infra-check/`,
 `README.md`, `CLAUDE.md`, `.gitignore`, `.github/` or the related `deploy/` files don't restart the search service; anything else
 does (`src/`, the packages, the env example, a new file at the root). A restart drops held players and builds in
 flight, so it waits while the service is busy (up to 30 minutes); then `/healthz` is checked for 20 s, and a failure

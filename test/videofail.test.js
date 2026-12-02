@@ -83,7 +83,7 @@ test('video_fail (privacy page): nothing the counter touches writes an ID: the m
 test('privacy page: the owner\'s sentence for these counts is on the page as given (2026-11-21), and the page date moved with it', () => {
   const page = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
   assert.ok(page.includes('how videos were served, how many requests the service could not answer because of a fault on its side (by kind of request, such as search, play or captions), and how many different videos the service had trouble fetching or captioning (a count only; to count each video once, its ID is kept in memory for up to 6 hours and is never stored or sent), and PC or Quest'));
-  assert.match(page, /updated 2026-11-21</);
+  assert.match(page, /updated 2026-12-02</);
 });
 
 test('privacy page: the owner\'s two sentences for the captions record (Everything-is-OK#996, approved 2026-11-24) are on the page as given, in their places', () => {

@@ -133,13 +133,18 @@ export function metricsDbSeries(db, o, now = Date.now()) {
   }
   const credits = db.prepare("SELECT value, at FROM gauges WHERE metric = 'credits_remaining' ORDER BY day DESC, at DESC LIMIT 1").get();
   if (credits) o.add('eiok_credits_remaining', 'gauge', 'Tunelio credits left (search service, last seen).', {}, credits.value);
-  for (const r of db.prepare(`SELECT key, value FROM gauges WHERE metric = 'home_today'
-      AND day = (SELECT MAX(day) FROM gauges WHERE metric = 'home_today')`).all()) {
+  const today = dayOf(now);
+  // Today's (Chicago) rows only. The service writes them every minute only while the home relay is on (src/server.js),
+  // so on a day the relay is off throughout there are none and the series is absent (eiok-home-worker reads no data,
+  // which is OK); after a switch-off during the day, that day's rows stay until Chicago midnight. Until
+  // Everything-is-OK#1124 this took the newest day's rows, and from 2026-11-25 21:22Z to 2026-12-03 02:25Z, with the
+  // relay off, the dashboard showed 11-25's 15 videos and 13,597 MB as today's. After a start or Chicago midnight the
+  // series is absent for up to about 2 min: the service's 60 s timer, then its 60 s flush.
+  for (const r of db.prepare("SELECT key, value FROM gauges WHERE metric = 'home_today' AND day = ?").all(today)) {
     o.add('eiok_home_today', 'gauge', 'Home relay today (mb, builds, cap_mb) and media workers connected, set every minute.', { key: r.key }, r.value);
   }
   // Bytes each host sent today and this month (Chicago days, like every daily row), for the transfer alerts: Grafana
   // Cloud keeps 14 days, too little for a month-to-date increase() (src/net.js).
-  const today = dayOf(now);
   for (const host of ['linode', 'home']) {
     const sum = (where, arg) => db.prepare(`SELECT COALESCE(SUM(value), 0) v FROM daily WHERE metric = 'transfer' AND key = ? AND ${where}`).get(host, arg).v;
     o.add('eiok_transfer_bytes', 'gauge', 'Bytes sent by the host (linode, home) today and this month, from metrics.db.', { host, period: 'today' }, sum('day = ?', today) * 1e6);
@@ -232,9 +237,12 @@ export function backupSeries(path, o) {
 
 // The cap the running service enforces, asked of the service itself, so it follows HOME_DAILY_BUILDS across an env edit
 // and restart with no change here and no restart of the service to start reporting it (the env file as the exporter
-// loaded it would go stale: an edit restarts only the search service). Only this number leaves the answer.
+// loaded it would go stale: an edit restarts only the search service). Only this number and whether the home relay is
+// on (eiok_home_enabled, for the dashboard's on/off, Everything-is-OK#1124) leave the answer.
 export function homeCapSeries(state, o) {
   o.add('eiok_home_today', 'gauge', 'Home relay today (mb, builds, cap_mb) and media workers connected, set every minute.', { key: 'cap_builds' }, state?.home?.cap?.builds);
+  const enabled = state?.home?.enabled;
+  o.add('eiok_home_enabled', 'gauge', '1 when the search service has the home relay on (HOME_RELAY and a relay), 0 when off.', {}, typeof enabled === 'boolean' ? Number(enabled) : null);
 }
 
 // The search service's own memory from its cgroup. memory.current is no use for pressure: it is mostly page cache,

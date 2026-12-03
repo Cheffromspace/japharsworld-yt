@@ -65,7 +65,8 @@ const target = (expr, legendFormat = '', extra = {}) => ({ refId: String.fromCha
 const targets = (list) => list.map(([e, l, t], i) => target(e, l, { i, t }));
 
 // expr: one expression, or a list of [expr, legend] shown side by side with their names.
-function stat(title, expr, { unit = 'short', w = 4, h = 4, thresholds, decimals, mappings, description } = {}) {
+// overrides: per-field settings by field name, e.g. a mapping for one field of a side-by-side stat.
+function stat(title, expr, { unit = 'short', w = 4, h = 4, thresholds, decimals, mappings, overrides = [], description } = {}) {
   const list = Array.isArray(expr) ? expr.map(([e, l]) => [e, l, { instant: true }]) : [[expr, '', { instant: true }]];
   // A stat with no state (its only colour the SURFACE) is a quiet tile: a solid Tokyo Night surface, numbers in the
   // colour Grafana picks for it (near-white; a stat can't colour the text and the fill apart, Grafana 13.4). Owner,
@@ -75,7 +76,7 @@ function stat(title, expr, { unit = 'short', w = 4, h = 4, thresholds, decimals,
   return {
     type: 'stat', id: ++id, title, description, datasource: DS, gridPos: place(w, h), targets: targets(list),
     options: { reduceOptions: { calcs: ['lastNotNull'] }, colorMode: quiet ? 'background_solid' : 'background', graphMode: 'none', textMode: Array.isArray(expr) ? 'value_and_name' : 'value' },
-    fieldConfig: { defaults: { unit, decimals, mappings: mappings ?? [], thresholds: { mode: 'absolute', steps: thresholds ?? [{ color: 'blue', value: null }] } }, overrides: [] },
+    fieldConfig: { defaults: { unit, decimals, mappings: mappings ?? [], thresholds: { mode: 'absolute', steps: thresholds ?? [{ color: 'blue', value: null }] } }, overrides },
   };
 }
 // names: the values a templated legend takes, by legend ({ '{{key}}': KEYS.home }), so each of its lines gets a colour.
@@ -325,14 +326,20 @@ export function dashboard() {
     description: 'Per 6 h: adaptive playlists served (master), 1080p step-ups started, played and failed, Quest .m3u8 tickets, resolvers told to wait (defer), and playlist reloads before and after 1080p (after is the freeze signal).' }));
   p.push(series('Ticket requests by client (per 6 h)', [[ev('ticket_client'), '{{key}}']], { names: { '{{key}}': KEYS.ticket_client }, w: 8, stack: true, min: 0,
     description: 'Ticket requests per 6 h by who asked: string is the tablet’s status checks, ytdlp VRChat’s resolver, avpro the video player. Per request, not per play.' }));
+  // The relay field (Everything-is-OK#1124): no numbers are written while the relay is off, so the tile says whether it
+  // is on. From 2026-11-25 to 12-03 it showed 11-25's numbers as today's while the relay was off, and was read as "home
+  // plays are back".
   p.push(stat('Home relay today', [
+    ['max(eiok_home_enabled)', 'relay'],
     ['max(eiok_home_today{key="mb"}) / 1000', 'GB'],
     ['max(eiok_home_today{key="cap_mb"}) / 1000', 'cap GB'],
     ['max(eiok_home_today{key="builds"})', 'videos'],
     ['max(eiok_home_today{key="cap_builds"})', 'cap videos'],
     ['max(eiok_home_today{key="workers"})', 'workers'],
     ['max(eiok_home_today{key="cache_mb"}) / 1000', 'from cache GB'],
-  ], { w: 8, h: 8, decimals: 1, thresholds: [{ color: SURFACE, value: null }], description: 'Today (Chicago day), now: what the Optiplex downloaded for home relay plays against its daily cap, the videos, what it served from its own cache (not counted against the cap), and the media workers connected.' }));
+  ], { w: 8, h: 8, decimals: 1, thresholds: [{ color: SURFACE, value: null }],
+    overrides: [{ matcher: { id: 'byName', options: 'relay' }, properties: [{ id: 'mappings', value: [{ type: 'value', options: { 0: { text: 'off' }, 1: { text: 'on' } } }] }] }],
+    description: 'Today (Chicago day), now: whether the home relay is on, what the Optiplex downloaded for home relay plays against its daily cap, the videos, what it served from its own cache (not counted against the cap), and the media workers connected. No new numbers are written while the relay is off: a day it was off all day has none, and after a switch-off during the day that day\'s numbers stay until midnight Chicago, beside "relay off". For about 2 minutes after a start or midnight Chicago the day\'s numbers are not in yet. Whether plays were served from home: the "home" line of "Play routes (per 3 h)" and "New builds: home vs Tunelio, per day".' }));
   p.push(series('Home relay (per 6 h)', [[ev('home'), '{{key}}'], [ev('home_why'), 'why: {{key}}']], { names: { '{{key}}': KEYS.home, 'why: {{key}}': KEYS.home_why }, w: 8, min: 0,
     description: 'Home relay sessions per 6 h (started, ready, failed, refused by the cap or for room, cache hits, step-downs), and why a play went home: a long video, Tunelio off, slow or failed, the pacer, or the spend budget or build cap.' }));
   p.push(series('Home relay start time', [

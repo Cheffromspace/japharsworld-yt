@@ -388,3 +388,22 @@ test('push refuses until the deploy is live (--after-deploy), names why and what
   assert.match(run.stderr, /^push refused: /);
   assert.match(readFileSync(new URL('../claude/monitoring.md', import.meta.url), 'utf8'), /Until the production deploy that\s+carries 76c083d is live \(Everything-is-OK#967\), `push` refuses/);
 });
+
+// Everything-is-OK#1124: the tile said nothing when the relay was off and showed another day's numbers. A "relay" field
+// reads on or off from eiok_home_enabled, and its mapping is on that field alone, so "0 videos" stays a number.
+test('Home relay today: a relay on/off field, mapped on that field only, and the description says when numbers show', () => {
+  const p = dashboard().panels.find((x) => x.title === 'Home relay today');
+  const relay = p.targets.find((t) => t.legendFormat === 'relay');
+  assert.ok(relay, 'a relay field');
+  assert.equal(relay.expr, 'max(eiok_home_enabled{env!="staging"})');
+  assert.deepEqual(p.fieldConfig.defaults.mappings, [], 'no panel-wide mapping');
+  const o = p.fieldConfig.overrides.find((x) => x.matcher.id === 'byName' && x.matcher.options === 'relay');
+  const m = o.properties.find((x) => x.id === 'mappings').value;
+  assert.deepEqual(m, [{ type: 'value', options: { 0: { text: 'off' }, 1: { text: 'on' } } }]);
+  assert.match(p.description, /No new numbers are written while the relay is off/);
+  assert.match(p.description, /stay until midnight Chicago, beside "relay off"/);
+  // The reviewed copy is rebuilt.
+  const built = JSON.parse(readFileSync(fileURLToPath(new URL('../grafana/dashboard.json', import.meta.url)), 'utf8'));
+  const copy = (built.dashboard ?? built).panels.find((x) => x.title === 'Home relay today');
+  assert.ok(copy.targets.some((t) => t.legendFormat === 'relay'), 'grafana/dashboard.json rebuilt');
+});

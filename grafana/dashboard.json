@@ -3546,7 +3546,7 @@
    "type": "stat",
    "id": 35,
    "title": "Home relay today",
-   "description": "Today (Chicago day), now: what the Optiplex downloaded for home relay plays against its daily cap, the videos, what it served from its own cache (not counted against the cap), and the media workers connected.",
+   "description": "Today (Chicago day), now: whether the home relay is on, what the Optiplex downloaded for home relay plays against its daily cap, the videos, what it served from its own cache (not counted against the cap), and the media workers connected. No new numbers are written while the relay is off: a day it was off all day has none, and after a switch-off during the day that day's numbers stay until midnight Chicago, beside \"relay off\". For about 2 minutes after a start or midnight Chicago the day's numbers are not in yet. Whether plays were served from home: the \"home\" line of \"Play routes (per 3 h)\" and \"New builds: home vs Tunelio, per day\".",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"
@@ -3564,12 +3564,22 @@
       "type": "prometheus",
       "uid": "${ds}"
      },
+     "expr": "max(eiok_home_enabled{env!=\"staging\"})",
+     "legendFormat": "relay",
+     "instant": true
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${ds}"
+     },
      "expr": "max(eiok_home_today{env!=\"staging\",key=\"mb\"}) / 1000",
      "legendFormat": "GB",
      "instant": true
     },
     {
-     "refId": "B",
+     "refId": "C",
      "datasource": {
       "type": "prometheus",
       "uid": "${ds}"
@@ -3579,7 +3589,7 @@
      "instant": true
     },
     {
-     "refId": "C",
+     "refId": "D",
      "datasource": {
       "type": "prometheus",
       "uid": "${ds}"
@@ -3589,7 +3599,7 @@
      "instant": true
     },
     {
-     "refId": "D",
+     "refId": "E",
      "datasource": {
       "type": "prometheus",
       "uid": "${ds}"
@@ -3599,7 +3609,7 @@
      "instant": true
     },
     {
-     "refId": "E",
+     "refId": "F",
      "datasource": {
       "type": "prometheus",
       "uid": "${ds}"
@@ -3609,7 +3619,7 @@
      "instant": true
     },
     {
-     "refId": "F",
+     "refId": "G",
      "datasource": {
       "type": "prometheus",
       "uid": "${ds}"
@@ -3644,7 +3654,32 @@
       ]
      }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "relay"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "0": {
+            "text": "off"
+           },
+           "1": {
+            "text": "on"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
    }
   },
   {

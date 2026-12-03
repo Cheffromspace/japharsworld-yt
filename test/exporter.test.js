@@ -91,7 +91,7 @@ test('exporter: usage counters, histograms, polls, slots, flash checks, jobs, he
     has('eiok_credits_remaining 4000');
     has('eiok_home_today{key="mb"} 2500');
     has('eiok_home_today{key="workers"} 1');
-    assert.ok(!text.includes('eiok_home_today{key="mb"} 9000'), 'only the latest day');
+    assert.ok(!text.includes('eiok_home_today{key="mb"} 9000'), 'only today\'s rows');
     has('eiok_shard_active_hours_total{shard="3"} 2');
     has('eiok_shard_active_hours_total{shard="0"} 1');
     has('eiok_home_start_seconds_bucket{le="5"} 2');
@@ -215,4 +215,46 @@ test('exporter: the backup gauge from the backup job\'s state file, left out bef
     assert.match(text, /^eiok_backup_last_success_timestamp_seconds 1793950262$/m);
     assert.doesNotMatch(text, /2026-11-05/, 'the day is not a label');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Everything-is-OK#1124: production's home relay was off from 2026-11-25 21:22Z to 2026-12-03 02:25Z. The service
+// writes home_today rows only while home is on, and the exporter exported the newest day's rows, so "Home relay today"
+// read 11-25's 15 videos and 13,597 MB for eight days. Only today's (Chicago) rows are exported now.
+test('exporter: home_today is today\'s rows only, never a past day\'s (Everything-is-OK#1124)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exporter-home-'));
+  const metricsDb = join(dir, 'metrics.db');
+  const db = openMetricsDb(metricsDb);
+  try {
+    const row = (day, key, value) => db.prepare('INSERT INTO gauges (day, metric, key, value, at) VALUES (?, ?, ?, ?, ?)')
+      .run(day, 'home_today', key, value, Date.parse('2026-11-25T21:20:00Z'));
+    // Production's last rows before the switch-off (/stats/export.csv, read 2026-12-03 02:31Z).
+    for (const [k, v] of [['builds', 15], ['mb', 13597], ['workers', 1], ['cap_mb', 120000], ['cache_mb', 0], ['hour_mb', 5516], ['hour_builds', 2]]) row('2026-11-25', k, v);
+    const homeLines = (text) => text.split('\n').filter((l) => l.startsWith('eiok_home_today{'));
+    // 2026-12-03 02:20Z is 2026-12-02 in Chicago: the relay off, no row for that day.
+    assert.deepEqual(homeLines(await render({ metricsDb, now: Date.parse('2026-12-03T02:20:00Z') })), [], 'a past day is not today');
+    // The day change: yesterday's rows, and the minute or two before the service writes today's.
+    for (const [k, v] of [['builds', 3], ['mb', 2100], ['workers', 1], ['cap_mb', 120000]]) row('2026-12-02', k, v);
+    assert.deepEqual(homeLines(await render({ metricsDb, now: Date.parse('2026-12-03T06:00:30Z') })), [], 'just after Chicago midnight');
+    // Today's rows are exported as written.
+    const today = homeLines(await render({ metricsDb, now: Date.parse('2026-12-03T05:59:00Z') }));
+    assert.deepEqual(today.sort(), ['eiok_home_today{key="builds"} 3', 'eiok_home_today{key="cap_mb"} 120000', 'eiok_home_today{key="mb"} 2100', 'eiok_home_today{key="workers"} 1']);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('exporter: eiok_home_enabled 0 or 1 from the running service, absent when its state can\'t be read (Everything-is-OK#1124)', async () => {
+  const answer = (enabled) => async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true, workers: 1 }
+    : { home: { enabled, cap: { builds: 60, mb: 120000 }, today: { builds: 7, mb: 999 }, workers: ['optiplex'], recent: 'secret-video' } }) });
+  const opts = { metricsDb: '', monitorDb: '', healthUrl: 'http://x/healthz', opsUrl: 'http://x/ops/state', statsToken: 'tok-value' };
+  const off = await render({ ...opts, fetchImpl: answer(false) });
+  assert.match(off, /^eiok_home_enabled 0$/m);
+  assert.match(await render({ ...opts, fetchImpl: answer(true) }), /^eiok_home_enabled 1$/m);
+  // Only cap_builds and the boolean leave the state answer: not today's numbers, the workers or anything else.
+  assert.deepEqual(off.split('\n').filter((l) => /^eiok_home_/.test(l)).sort(), ['eiok_home_enabled 0', 'eiok_home_today{key="cap_builds"} 60']);
+  assert.doesNotMatch(off, /secret-video|tok-value|optiplex/);
+  assert.doesNotMatch(await render({ ...opts, statsToken: '', fetchImpl: answer(true) }), /eiok_home_enabled/, 'no token');
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: async () => { throw new Error('refused'); } }), /eiok_home_enabled/, 'service down');
+  const opsFails = async (url) => { if (String(url).endsWith('/healthz')) return { ok: true, json: async () => ({ ok: true }) }; throw new Error('timeout'); };
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: opsFails }), /eiok_home_enabled/, '/ops/state failed');
+  const noHome = async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true } : {}) });
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: noHome }), /eiok_home_enabled/, 'an answer without home');
 });

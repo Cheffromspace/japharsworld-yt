@@ -30,8 +30,8 @@ Linode                                                  Optiplex
 
 | Metric | From |
 |---|---|
-| `eiok_events_total`, `eiok_*_seconds_bucket`, `eiok_credits_remaining`, `eiok_home_today{key}` | metrics.db `daily` / `gauges` |
-| `eiok_home_today{key="cap_builds"}` | the running service's `/ops/state` (`home.cap.builds`), with `STATS_TOKEN` from the exporter's env; only that number |
+| `eiok_events_total`, `eiok_*_seconds_bucket`, `eiok_credits_remaining`, `eiok_home_today{key}` | metrics.db `daily` / `gauges`; `eiok_home_today` from today's (Chicago) rows only. The service writes those rows only while the home relay is on, so no new numbers come while it is off: on a day it is off throughout the series is absent, and after a switch-off during the day that day's rows stay until Chicago midnight (the tile's relay field then reads off). After a start or midnight it is absent for up to about 2 min (the 60 s timer, then the 60 s flush). Until Everything-is-OK#1124 it took the newest day's rows: with the relay off from 2026-11-25 to 12-03 the dashboard showed 11-25's 15 videos and 13.6 GB as today's |
+| `eiok_home_today{key="cap_builds"}`, `eiok_home_enabled` | the running service's `/ops/state` (`home.cap.builds`, and `home.enabled` as 1/0 for the "Home relay today" tile's on/off, #1124), with `STATS_TOKEN` from the exporter's env; only those two values |
 | `eiok_service_memory_bytes{kind=anon\|swap}`, `eiok_service_memory_limit_bytes` | the search service's cgroup (`memory.stat`, `memory.swap.current`, `memory.max`), read at scrape time |
 | `eiok_shard_active_hours_total{shard}` (8 series) | metrics.db `hourly` (one row per hour a shard saw a request) |
 | `eiok_poll{source,metric}`, `eiok_poll_timestamp_seconds`, `eiok_release_timestamp_seconds{source,version}` (latest 50, value = when) | metrics.db `polls`, `releases` |
@@ -61,7 +61,7 @@ failed state (credits low, Data API quota, plan renewals, reports) have none.
 | Search service memory near its limit | anon + swap > 90 % of the live `memory.max`, page cache not counted, 15 min |
 | Searches failing (502) | 2 or more `search_fail` 502 in 15 min |
 | Alert inputs missing | `cap_builds`, the memory limit, `days_to_renewal`, `cc_outcome`, the search service's or home worker's restart counter, `video_fail` `captions` or `http_5xx` `ticket` absent for 30 min, so those alerts would be silently blind |
-| Home relay has no worker | no media worker connected for 15 min (only while `HOME_RELAY=on`; the gauge isn't set otherwise) |
+| Home relay has no worker | no media worker connected for 15 min (only while `HOME_RELAY=on`; the gauge is absent otherwise, which reads as OK. Before #1124 it kept the last day's `workers` 1 instead, so from 2026-11-25 to 12-03 this rule could not fire) |
 | Home sent over 100 GB today / 2,000 GB this month (no ISP cap, owner 2026-10-27: unusual volume, not a limit) | `eiok_transfer_bytes{host="home"}`: the Optiplex's bytes sent (every interface but `lo`), reported on each relay poll and counted in metrics.db (`transfer`), Chicago days and months, 5 min |
 | Linode sent over 700 GB this month | `eiok_transfer_bytes{host="linode",period="month"}`: the Linode's bytes sent, of its 1 TB monthly transfer, 5 min |
 | Credits run out before renewal | the last 3 days' credit spend per day × `eiok_poll{source="tunelio_plan",metric="days_to_renewal"}` (from `TUNELIO_RENEWS_DAY`) > credits left, for 1 h. Prod's counted spend only |

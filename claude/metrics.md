@@ -50,7 +50,7 @@ Counted in memory and written to SQLite every minute and at shutdown (SIGTERM). 
 | `join` / `join_lang` | – / VRChat language | the bare search address the world loads once after join (answered `400 empty_query`). Only visitors who **allow untrusted URLs** send it: the closest thing to a per-language join count |
 
 `gauges`: `credits_remaining` (the last `X-Credits-Remaining` seen each day); `home_today` with keys `mb` `builds`
-`cap_mb` `workers` `cache_mb` (MB uploaded from the worker's cache today) `hour_mb` `hour_builds` (the rolling hour's builds and expected MB, #576) (the home relay's use today, its cap and the media workers connected; set every minute, numbers only).
+`cap_mb` `workers` `cache_mb` (MB uploaded from the worker's cache today) `hour_mb` `hour_builds` (the rolling hour's builds and expected MB, #576) (the home relay's use today, its cap and the media workers connected; set every minute while the home relay is on, numbers only; the exporter sends Grafana today's rows only, Everything-is-OK#1124).
 `hourly`: `shard`, one row per hour and shard (0–7) that saw any request. Instances pick a shard at random, so the
 number of rows in an hour roughly counts busy instances; two instances on one shard count once (a lower bound).
 

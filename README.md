@@ -464,8 +464,16 @@ VRChat user/instance IDs are stored. Details, what is deliberately not collected
 - **`GET /stats`** (HTML with inline SVG charts), `/stats.json` and `/stats/export.csv`, behind `STATS_TOKEN`
   (`?token=` or `Authorization: Bearer`).
 
+- **`node tools/prom.mjs '<query>'`**: read-only PromQL against Grafana Cloud's Prometheus (what the dashboard and
+  alerts read; claude/monitoring.md), through Grafana's data source proxy with `GRAFANA_URL` and `GRAFANA_SA_TOKEN` from
+  `.env`. `--at <time>` for an instant in the past, `--range 24h [--step 5m] [--end <time>]` for each series' changes,
+  `--alerts` for the project's Grafana alert rules that are not Normal (`--all`: every rule in the stack).
+  It prints the time read, never the token or the stack's address, and exits 1 on any error (30 s limit, `--timeout`).
+  In a git worktree, which has no `.env`, it reads the main clone's. Only production sends
+  `eiok_*` metrics (2026-12-03); staging is read with `node tools/ops.mjs --staging`.
+
 Setup is automatic on deploy (`deploy/metrics-setup.sh`). Tests: `npm test` (`test/metrics.test.js`,
-`test/vrchat.test.js`, `test/report.test.js`).
+`test/vrchat.test.js`, `test/report.test.js`, `test/prom.test.js`).
 
 ## Server
 

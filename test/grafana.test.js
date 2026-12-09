@@ -86,7 +86,7 @@ test('alert rules: capacity rules are ratios of reported limits, and the credit 
   const summary = Object.fromEntries(alertRules('ds').map((r) => [r.uid, r.annotations.summary]));
   assert.match(expr['eiok-home-builds'], /key="builds"\}\) \/ max\(eiok_home_today\{env!="staging",key="cap_builds"\}\) >= 0\.9$/);
   assert.match(expr['eiok-home-cap'], /key="mb"\}\) \/ max\(eiok_home_today\{env!="staging",key="cap_mb"\}\) >= 0\.75$/);
-  assert.match(expr['eiok-service-memory'], /kind=~"anon\|swap"\}\) \/ max\(eiok_service_memory_limit_bytes\{env!="staging"\}\) > 0\.9$/);
+  assert.match(expr['eiok-service-memory'], /kind=~"anon\|swap"\}\) \/ max\(eiok_service_memory_limit_bytes\{env!="staging"\}\) > 0\.8$/);
   assert.match(expr['eiok-credits-pace'], /metric="days_to_renewal"/);
   assert.doesNotMatch(expr['eiok-credits-pace'], /days_in_month|day_of_month/);
   assert.doesNotMatch(summary['eiok-credits-pace'], /on the 1st/);

@@ -694,7 +694,9 @@ export function alertRules(dsUid, { critical = false } = {}) {
     // Anon + swap against the live MemoryMax (metrics/exporter.js). 61 % on 2026-10-31; since the last start swap peaked at
     // 231 MiB, so about 83 % at most if anon (~102 MiB) stood as now then. There is no history to set this from: a judgement.
     // Not an OOM line: swap is unlimited in the unit, so this is an early warning of growth.
-    rule('eiok-service-memory', 'Search service memory near its limit', 'sum(eiok_service_memory_bytes{kind=~"anon|swap"}) / max(eiok_service_memory_limit_bytes) > 0.9', { forM: 15, summary: 'The search service’s anon + swap has been over 90 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart.' }),
+    // 80 %, was 90 % (owner, 2026-12-09, Everything-is-OK#981): production sat at 349 of 400 MiB (87 %), mostly in swap
+    // and slow to answer, from 12-08 20:00Z until a restart at 12-09 06:04Z, and 90 % never fired.
+    rule('eiok-service-memory', 'Search service memory near its limit', 'sum(eiok_service_memory_bytes{kind=~"anon|swap"}) / max(eiok_service_memory_limit_bytes) > 0.8', { forM: 15, summary: 'The search service’s anon + swap has been over 80 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart.' }),
     // Every source in the chain failed (src/search.js) and the visitor saw an error. Two, so that one blip stays quiet; a
     // count, as a ratio means little at about 85 searches a day. None had ever happened by 2026-10-31.
     rule('eiok-search-502', 'Searches failing (502)', 'sum(increase(eiok_events_total{metric="search_fail",key="502"}[15m])) >= 2', { forM: 0, summary: 'Two or more searches in 15 minutes got 502 youtube_failed: the home relay, the Linode and the Data API all failed. See `node tools/ops.mjs state` and the YouTube refusals panel.' }),

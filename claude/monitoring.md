@@ -58,7 +58,7 @@ failed state (credits low, Data API quota, plan renewals, reports) have none.
 | Home relay MB near its daily cap | today's home relay MB ≥ 75 % of `HOME_DAILY_MB` as the service reports it, 5 min |
 | Home relay builds near their daily cap | today's home builds ≥ 90 % of `HOME_DAILY_BUILDS` as the service reports it, 5 min |
 | Linode CPU over 80 % | under 20 % idle across its vCPUs, 15 min |
-| Search service memory near its limit | anon + swap > 90 % of the live `memory.max`, page cache not counted, 15 min |
+| Search service memory near its limit | anon + swap > 80 % (90 % until 2026-12-09, Everything-is-OK#981) of the live `memory.max`, page cache not counted, 15 min |
 | Searches failing (502) | 2 or more `search_fail` 502 in 15 min |
 | Alert inputs missing | `cap_builds`, the memory limit, `days_to_renewal`, `cc_outcome`, the search service's or home worker's restart counter, `video_fail` `captions` or `http_5xx` `ticket` absent for 30 min, so those alerts would be silently blind |
 | Home relay has no worker | no media worker connected for 15 min (only while `HOME_RELAY=on`; the gauge is absent otherwise, which reads as OK. Before #1124 it kept the last day's `workers` 1 instead, so from 2026-11-25 to 12-03 this rule could not fire) |

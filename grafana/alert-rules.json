@@ -1629,7 +1629,7 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The search service’s anon + swap has been over 90 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart."
+   "summary": "The search service’s anon + swap has been over 80 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart."
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1648,7 +1648,7 @@
     "datasourceUid": "${ds}",
     "model": {
      "refId": "A",
-     "expr": "sum(eiok_service_memory_bytes{env!=\"staging\",kind=~\"anon|swap\"}) / max(eiok_service_memory_limit_bytes{env!=\"staging\"}) > 0.9",
+     "expr": "sum(eiok_service_memory_bytes{env!=\"staging\",kind=~\"anon|swap\"}) / max(eiok_service_memory_limit_bytes{env!=\"staging\"}) > 0.8",
      "instant": true
     }
    },

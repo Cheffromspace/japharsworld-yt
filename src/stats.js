@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { openMetricsDb, dayOf, MS_BUCKETS, S_BUCKETS, getMeta } from './metrics.js';
+import { openMetricsDb, dayOf, hourOf, MS_BUCKETS, S_BUCKETS, getMeta } from './metrics.js';
 
 const DAY = 86400_000;
 
@@ -72,7 +72,9 @@ export function forecast({ remaining, spent, today, renewDay = 1, now = Date.now
   if (remaining == null) return null;
   const { start, renews } = billingPeriod(today, renewDay);
   // Days elapsed, counting today as the part of it that has passed.
-  const hourNow = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(now));
+  // hourOf reuses one formatter per zone: a new Intl.DateTimeFormat per call holds ~25 KB of native memory until a full
+  // GC (Everything-is-OK#981).
+  const hourNow = Number(hourOf(now, tz).slice(11));
   const elapsed = daysBetween(start, today) + Math.max(hourNow, 1) / 24;
   const perDay = spent / elapsed;
   if (perDay <= 0) return { perDay: 0, runsOut: null, lastsPeriod: true, renews };

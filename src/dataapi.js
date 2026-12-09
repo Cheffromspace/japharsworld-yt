@@ -4,7 +4,12 @@
 const BASE = 'https://www.googleapis.com/youtube/v3';
 const UNITS = { search: 100, videos: 1 };
 
-const pacificDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(t);
+// One formatter for the process (Everything-is-OK#981). A new Intl.DateTimeFormat with a time zone holds about 25 KB
+// of native ICU memory that V8 doesn't count and frees only at a full GC; unitsToday is read by every /healthz and
+// /ops/state (240 an hour on production), and building one per read grew the search service by about 6 MiB/h with no
+// visitors (measured on staging 2026-12-09: +25 MiB of malloc heap per 1,000 built, 0 for 1,000 format() calls on one).
+const PACIFIC_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
+const pacificDay = (t) => PACIFIC_DAY.format(t);
 
 export function parseDuration(iso) {
   const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(iso ?? '');

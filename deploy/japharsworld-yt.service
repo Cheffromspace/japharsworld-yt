@@ -8,6 +8,10 @@ User=jyt
 Group=jyt
 WorkingDirectory=/var/lib/japharsworld-yt
 EnvironmentFile=/etc/japharsworld-yt.env
+# Two malloc arenas instead of glibc's 8 per core (Everything-is-OK#981). The thumbnail sheets (src/sheet.js, sharp on
+# libuv worker threads) grew one arena per thread and never gave it back: on staging 2026-12-09 eight sheets added
+# 62 MiB, and 48 sheets in a bench took arenas from 11 to 120 MiB, still rising; with 2 they stayed at about 24 MiB.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/japharsworld-yt/src/server.js
 Restart=always
 RestartSec=3

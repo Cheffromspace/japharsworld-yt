@@ -127,6 +127,15 @@ count (#966), while the real fault in the same minutes, the home worker crashing
   of about 550 MB inferred from the 1G cgroup), and 28 minutes after the restart the unit stood at 1.07 GB (cgroup,
   page cache included). Alloy collects the worker process's resident and
   swapped bytes; the rule waits for a day of readings (the coordinator tracks it on #968).
+- The search service's own memory (anon + swap, the "Search service memory" panel) grew with no visitors and never
+  came down (Everything-is-OK#981): 39 → 349 MiB of the 400 MiB cap over 2026-12-03 to 12-08, mostly in swap and slow
+  to answer. Measured on staging 2026-12-09, it was native memory, not the JS heap, from two sources. (1) Every
+  `/healthz` and `/ops/state` built a new `Intl.DateTimeFormat` (`src/dataapi.js` `pacificDay`), about 25 KB of ICU
+  memory freed only at a full GC; 240 of those an hour (Alloy's two blackbox probes and the exporter) made about
+  6 MiB/h. Fixed by one cached formatter (`test/formatters.test.js`). (2) The thumbnail sheets grew glibc's per-thread
+  malloc arenas; `deploy/japharsworld-yt.service` sets `MALLOC_ARENA_MAX=2`. Read production's split without a restart:
+  `/proc/<pid>/smaps` summed by mapping (on 12-09: brk heap 53 MiB and arena-shaped 68 MiB, against 6 and 10 on
+  staging; V8's 256 KiB pages 21 MiB on both). The alert went from 90 % to 80 % the same day.
 - A broken Alloy config would blind a whole host, so `deploy/alloy-setup.sh` installs it through
   `deploy/alloy-config.sh`: `alloy fmt` must read it, the install must work, and if Alloy doesn't stay active on it
   (three looks 8 s apart) the previous config goes back and the setup fails. That failure is one line in update.sh's

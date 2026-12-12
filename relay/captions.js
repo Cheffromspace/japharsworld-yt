@@ -8,7 +8,7 @@
 //   warnings?: yt-dlp's WARNING lines, retried?: true when the list was asked for again (EMPTY_RETRY) }
 // Cues are src/cues.js cues; the server orders the list, caches and chunks (src/captionchain.js, src/blocks.js).
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, rm, access, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,8 +85,8 @@ async function listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, max
         // joining this list share it.
         if (TOO_LARGE.includes(err?.code) || refusalClass(err) !== 'other') throw err;
         log({ event: 'captions_retry_failed', id: videoId, message: errorLine(err) });
+        // No info file is written back: with an empty list no track step follows (pickTrack and keyFor find nothing).
         ({ full, info } = first);
-        await writeFile(infoFile, JSON.stringify(full)); // the track step loads it (--load-info-json)
       }
     }
     return { dir, infoFile, full, info, warnings, retried };

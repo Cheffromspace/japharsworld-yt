@@ -123,7 +123,7 @@ Poll rows: `polls` (one row per poll, source and metric) for 90 days; `poll_dail
 | Client | What the service sees | Evidence |
 |---|---|---|
 | Unity editor 2022.3.22f1 (a bare `UnityWebRequest`) | `UnityPlayer/2022.3.22f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)`, `X-Unity-Version: 2022.3.22f1`, no `-DWR` | **observed** 2026-12-12 21:06:31Z at a local listener, from a bare `UnityWebRequest` GET by the editor's session (whether play mode was on then is not known). That the world's own string load in play mode sends the same is **inferred**: ClientSim's source (`Packages/com.vrchat.worlds/Integrations/ClientSim`) has no string-loading code, and the SDK's `VRCSDK3.dll` references `UnityWebRequest` and holds no `User-Agent` literal (not decompiled); the owed check is an editor run after the deploy, read in `ops.mjs events` (`search_shape` with `device` `editor`) |
-| VRChat PC client | `UnityPlayer/6000.0.67f1-DWR (UnityWebRequest/1.0, libcurl/8.10.1-DEV)` | recorded in the code on 2026-10-30; not re-observed 2026-12-12. Production's 115 empty-address loads of 2026-12-11/12 all read `unity` |
+| VRChat PC client | `UnityPlayer/6000.0.67f1-DWR (UnityWebRequest/1.0, libcurl/8.10.1-DEV)` | recorded in the code on 2026-10-30; a PC test client's own log of 2026-12-09 reads "Unity Version: 6000.0.67f1-DWR" (**observed** by the verifier, 2026-12-12; the string the service received from it was not). Production's 115 empty-address loads of 2026-12-11/12 all read `unity` |
 | Quest | Android in the string (`\bQuest\b`, Android, Oculus match first) | a fixture only, `UnityPlayer/6000.0.67f1-DWR (…) Android`; not observed. No Quest `join` appeared on production in those 36 hours (open observation: why is not known) |
 
 The counts and what each now includes:
@@ -134,6 +134,8 @@ The counts and what each now includes:
 - Not split, on purpose: `play`, `play_platform`, `play_route` and the rest of the playback counts (a player's User-Agent is not `UnityPlayer`, so the string is no handle; the dashboard's "includes the owner's testing in the TEST world" note stays on them), `more` (no language, no handle worth a key), `shard` (the hourly count of rooms that were active: an editor load still marks its room), `cc_track_lang` (a track's language, not the visitor's).
 
 **Known risk.** If VRChat ever ships a player whose string has no `-DWR`, its PC visitors would be counted as `editor`, and `join_lang` would fall to nothing for PC. It shows as `editor`/`join` rising with visitors' hours and not with our test sessions: `sum by (key) (increase(eiok_events_total{metric="editor"}[1d]))` (`node tools/prom.mjs`), or `/stats.json` `editor`. A joins panel that went quiet while `editor` kept pace with the room's visits is the sign. An old client without `-DWR` would do the same on a smaller scale. The fixtures `UnityPlayer/2022.3.22f1 (…)` in older scripts and notes (`Tools/bench-resolve.ps1`, 2026-10-19) are typed strings, not observations of either client.
+
+**Owed before production** (2026-12-12; remove this paragraph when done and put the results in the table above): on staging, a PC client's join and a Quest's join to the TEST world must read `device` `unity` and `android` on their empty-address line (`node tools/ops.mjs --staging events --event search_shape`). If the PC's reads `editor`, do not deploy: every PC join would leave `join_lang`. The editor's own play-mode load can only be read after the production deploy (play mode talks to production): it must read `editor`.
 
 ## What is deliberately not collected
 

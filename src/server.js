@@ -448,7 +448,14 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // The User-Agent's class only, never the UA itself (search_shape, video_report).
   // \bQuest\b: /Quest/i also matched "UnityWebRequest", so every PC string load counted as android (world #353; the PC's
   // UA, 2026-10-30: "UnityPlayer/6000.0.67f1-DWR (UnityWebRequest…").
-  const uaDevice = (ua) => /Android|\bQuest\b|Oculus/i.test(ua) ? 'android' : /UnityPlayer/i.test(ua) ? 'unity' : ua ? 'other' : 'none';
+  // `editor`: the Unity editor's UnityWebRequest (the world's play mode and ClientSim runs, Everything-is-OK#1153). VRChat's
+  // own clients carry "-DWR" in the string ("UnityPlayer/6000.0.67f1-DWR (…", 2026-10-30); the editor's, read at
+  // 127.0.0.1 on 2026-12-12 21:06:31Z, is "UnityPlayer/2022.3.22f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)" with
+  // "X-Unity-Version: 2022.3.22f1": no "-DWR" in either. Android is tested first, so a Quest never lands here. If VRChat
+  // ever ships a player without "-DWR", PC visitors would read as editor: the `editor` metric makes that visible.
+  const uaDevice = (ua, unityVersion = '') => /Android|\bQuest\b|Oculus/i.test(ua) ? 'android'
+    : /UnityPlayer/i.test(ua) ? (/-DWR/i.test(ua) || /-DWR/i.test(unityVersion) ? 'unity' : 'editor') : ua ? 'other' : 'none';
+  const deviceOf = (req) => uaDevice(String(req.headers['user-agent'] ?? ''), String(req.headers['x-unity-version'] ?? ''));
 
   // `lang`: from l= on /v1/<shard>/s, or from the compact address's language letter (/s/<shard><letter>, src/query.js).
   // `hlsTicket`: the address ends in .m3u8 (/v1/<shard>/s.m3u8, /s/<shard><letter>.m3u8), for a pasted link's play (#136).
@@ -459,9 +466,15 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     const rawQ = rawQuery(url.search) ?? '';
     const query = parseQuery(rawQ);
     const ua = String(req.headers['user-agent'] ?? '');
-    logJson({ event: 'search_shape', lang, device: uaDevice(ua), ...queryShape(rawQ) });
-    // The world loads the bare search address once after join (visitors who allow untrusted URLs).
-    if (!query) { metrics.inc('join'); metrics.inc('join_lang', lang); return fail(res, 400, 'empty_query', 'Type something after the arrow.'); }
+    const device = deviceOf(req);
+    logJson({ event: 'search_shape', lang, device, ...queryShape(rawQ) });
+    // The world loads the bare search address once after join (visitors who allow untrusted URLs). The Unity editor's
+    // play mode loads it too (an agent's test run): counted as `editor`/`join`, not as a visitor's join (#1153).
+    if (!query) {
+      if (device === 'editor') metrics.inc('editor', 'join');
+      else { metrics.inc('join'); metrics.inc('join_lang', lang); }
+      return fail(res, 400, 'empty_query', 'Type something after the arrow.');
+    }
     // A video player or VRChat's resolver loading the address of a YouTube link (#136): play it as its ticket would be
     // played. Only a link on YouTube's own hosts (youtubeLinkId); anything else, and every string load (the tablet),
     // gets the search answer below, so this never redirects to another site.
@@ -478,8 +491,9 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       logJson({ event: 'pasted_play', shard, n, id: linkId, client: kind, hls: hlsTicket });
       return await ticket(req, res, shard, n, hlsTicket);
     }
+    // `search` stays every search (the load, and the failure rate's denominator); the language count is visitors'.
     metrics.inc('search');
-    metrics.inc('search_lang', lang);
+    if (device === 'editor') metrics.inc('editor', 'search'); else metrics.inc('search_lang', lang);
     let page;
     const pasted = youtubeIdFrom(query);
     const started = Date.now();
@@ -505,7 +519,6 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     if (linked) body.results[0].t = await pastedTicket(shard, linked, async () => body.results[0].t);
     json(res, 200, body);
     if (linked && kind === 'string' && config.lookupWarm) {
-      const device = uaDevice(ua);
       lookupWarm(shard, body.results[0].t, hlsTicket || device === 'android', device, clientKey(req))
         .catch((err) => logJson({ event: 'lookup_warm_failed', message: String(err?.message ?? err).slice(0, 200) }));
     }
@@ -1206,7 +1219,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     // The pin if there is one (a home pin carries its quality in the session), else what the ticket's last play was answered with.
     const got = pin ? { ...pin, quality: pin.quality ?? pin.session?.quality, hls: pin.hls ?? (pin.session ? true : null) } : answer?.n === last?.n ? answer : null;
     const progress = pin && pin.hls && t?.kind === 'video' ? adaptive.progress(playback.peek?.(t.data, pin.quality, { hls: true })) : null;
-    logJson({ event: 'video_report', shard, kind, who, device: uaDevice(String(req.headers['user-agent'] ?? '')), counted,
+    logJson({ event: 'video_report', shard, kind, who, device: deviceOf(req), counted,
       n: last?.n ?? null, ago: last ? Math.round((now - last.at) / 1000) : null,
       via: got?.via ?? null, reason: got?.reason ?? null, mode: got?.mode ?? null, quality: got?.quality ?? null, hls: got?.hls ?? null,
       rung: progress?.rung ?? null, top: progress?.top ?? null });
@@ -1877,7 +1890,11 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     // The list with the visitor's own track ("captions on"), the list alone, or a track picked on the tablet.
     if (byTrack) metrics.inc('cc_track');
     else if (listOnly) metrics.inc('cc_tracks');
-    else { metrics.inc('cc_list'); metrics.inc('cc_list_lang', raw === 'native' ? 'native' : normalizeLang(raw)); }
+    else {
+      // `cc_list` stays every list load; the language count is visitors' (an editor run's is `editor`/`cc_list`, #1153).
+      metrics.inc('cc_list');
+      if (deviceOf(req) === 'editor') metrics.inc('editor', 'cc_list'); else metrics.inc('cc_list_lang', raw === 'native' ? 'native' : normalizeLang(raw));
+    }
     if ((byTrack && typeof captions.track !== 'function') || (listOnly && typeof captions.tracks !== 'function')) { metrics.inc('cc_unavailable', 'no_tracks'); return fail(res, 404, 'no_tracks', 'Caption tracks are not available.'); }
     const lang = byTrack || listOnly ? normalizeLang(url.searchParams.get('l')) : raw === 'native' ? 'native' : (Object.hasOwn(LANGS, raw) ? raw : normalizeLang(raw));
     // #996: the ticket this client's player asked for last (held or counted), while its ticket still names that video

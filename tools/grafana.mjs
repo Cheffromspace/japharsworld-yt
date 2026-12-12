@@ -261,7 +261,7 @@ export function dashboard() {
     description: 'All-time visits and favorites (right axis) of the production world, from VRChat. Older history is on /stats.' }));
   p.push(series('Searches, plays, joins (per hour)', [
     ['sum by (metric) (increase(eiok_events_total{metric=~"search|play|join|more",key=""}[1h]))', '{{metric}}'],
-  ], { names: { '{{metric}}': ['search', 'play', 'join', 'more'] }, w: 24, h: 6, description: 'Searches, More pages, plays (once per room) and joins (the world\'s first load of the search address), each point counting the hour before it.' }));
+  ], { names: { '{{metric}}': ['search', 'play', 'join', 'more'] }, w: 24, h: 6, description: 'Searches, More pages, plays (once per room) and joins (the world\'s first load of the search address), each point counting the hour before it. Searches include the Unity editor\'s test runs; joins do not (they count under editor, Everything-is-OK#1153).' }));
   p.push(series('Search latency', [
     ['histogram_quantile(0.5, sum by (le) (increase(eiok_search_seconds_bucket[3h])))', 'p50'],
     ['histogram_quantile(0.95, sum by (le) (increase(eiok_search_seconds_bucket[3h]))) and on() sum(increase(eiok_search_seconds_count[3h])) >= 20', 'p95'],
@@ -541,10 +541,10 @@ export function tonight() {
   p.push(row('Who, broadly'));
   // Joins, not presence: a square lights as people of that language arrive within the range. A quarter
   // of the width each (owner, #248), so the 16 squares sit 4 × 4.
-  p.push(squares('Here lately', 'join_lang', { w: 6, h: 10, description: 'Joins over the selected range by VRChat client language, from visitors who allow untrusted URLs. It counts arrivals, not who is still here. Dark: none; 1 grey; 2–3 blue; 4 or more purple.' }));
-  p.push(squares('Search languages', 'search_lang', { w: 6, h: 10, description: `Searches with a query over the selected range, by VRChat client language; colours as in Here lately. ${OWN_TESTS}` }));
+  p.push(squares('Here lately', 'join_lang', { w: 6, h: 10, description: 'Joins over the selected range by VRChat client language, from visitors who allow untrusted URLs. It counts arrivals, not who is still here. Loads from the Unity editor (our own play-mode test runs) are not in it: they count under editor, so a visitor on an unusual client would show there, not here (Everything-is-OK#1153). Dark: none; 1 grey; 2–3 blue; 4 or more purple.' }));
+  p.push(squares('Search languages', 'search_lang', { w: 6, h: 10, description: `Searches with a query over the selected range, by VRChat client language; colours as in Here lately. Searches from the Unity editor (our own play-mode test runs) are not in it (Everything-is-OK#1153); ${OWN_TESTS}` }));
   p.push(bars('Quest and PC', [[inRange('play_platform', 'pc'), 'PC plays'], [inRange('play_platform', 'android'), 'Quest plays'], [inRange('join', ''), 'joins']],
-    { w: 12, h: 10, description: `Over the selected range: plays by player platform (once per room and platform) and joins from visitors who allow untrusted URLs. PC plays are low before the Everything-is-OK#586 deploy (built 2026-11-06; plays whose resolver got the link were not counted PC), so a range that spans it mixes the two. ${OWN_TESTS}` }));
+    { w: 12, h: 10, description: `Over the selected range: plays by player platform (once per room and platform) and joins from visitors who allow untrusted URLs (not the Unity editor\'s test runs, Everything-is-OK#1153). PC plays are low before the Everything-is-OK#586 deploy (built 2026-11-06; plays whose resolver got the link were not counted PC), so a range that spans it mixes the two. ${OWN_TESTS}` }));
 
   p.push(row('The night\'s shape'));
   const curve = series('Through the night (Chicago time)', [[occ('publicOccupants'), 'public'], [occ('privateOccupants'), 'private']], { w: 18, h: 9, stack: true, min: 0, decimals: 0, palette: false,

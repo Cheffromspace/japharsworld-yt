@@ -138,6 +138,7 @@ export function summary(db, { from, to, now = Date.now(), tz = 'America/Chicago'
     vrchat: worlds,
     group: p.group ? { members: p.group.members?.last ?? null, online: p.group.online?.max ?? null } : null,
     searches, joins: total(c.join), more: total(c.more), plays: total(c.play),
+    editor: c.editor ?? {}, // the Unity editor's loads, kept out of joins and the language counts (#1153)
     searchLang: c.search_lang ?? {}, joinLang: c.join_lang ?? {}, captionLang: c.cc_list_lang ?? {},
     languages: [...new Set([...Object.keys(c.search_lang ?? {}), ...Object.keys(c.join_lang ?? {}), ...Object.keys(c.cc_list_lang ?? {})])].filter((k) => k !== 'native' && k !== 'other').sort(),
     sources: c.search_source ?? {}, failures: c.search_fail ?? {}, failureRate: attempts ? fails / attempts : 0,

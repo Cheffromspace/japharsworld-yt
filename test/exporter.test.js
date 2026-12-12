@@ -258,3 +258,19 @@ test('exporter: eiok_home_enabled 0 or 1 from the running service, absent when i
   const noHome = async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true } : {}) });
   assert.doesNotMatch(await render({ ...opts, fetchImpl: noHome }), /eiok_home_enabled/, 'an answer without home');
 });
+
+// Everything-is-OK#1153: the editor's loads leave as their own series, so a wrong classification (visitors' joins
+// moving there) is a number someone can read: eiok_events_total{metric="editor",key="join"}.
+test('exporter: the editor count leaves as its own series, by key, and the joins do not include it', async () => {
+  const f = fixtures();
+  try {
+    const db = openMetricsDb(f.metricsDb);
+    const put = db.prepare('INSERT INTO daily (day, metric, key, value) VALUES (?, ?, ?, ?)');
+    for (const [k, v] of [['join', 4], ['search', 3], ['cc_list', 1]]) put.run('2026-10-20', 'editor', k, v);
+    put.run('2026-10-20', 'join', '', 7);
+    db.close();
+    const text = await render({ metricsDb: f.metricsDb });
+    for (const [k, v] of [['join', 4], ['search', 3], ['cc_list', 1]]) assert.match(text, new RegExp(`^eiok_events_total\\{metric="editor",key="${k}"\\} ${v}$`, 'm'));
+    assert.match(text, /^eiok_events_total\{metric="join",key=""\} 7$/m);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});

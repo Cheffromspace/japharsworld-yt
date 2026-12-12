@@ -47,7 +47,8 @@ Counted in memory and written to SQLite every minute and at shutdown (SIGTERM). 
 | `yt_refusal` | `<where>:<class>`: `home` `linode` `staging` × `bot` `rate` `forbidden` `potoken` `restricted` `other` (`restricted`: an age gate, the video's verdict, never a back-off or alert; world #305); also `flash:<class>`, exported from the monitor DB (the flash-check worker, owner 2026-10-26: only the class is kept, as a monitor event) | a YouTube lookup that failed (src/refusal.js, owner 2026-10-25): the home relay worker sends only the class with its failed job (or `rate` for a caption track that failed after its list), the Linode counts its own searches and yt-dlp runs. Anything else lands as `other`; the error text, query and video never reach the count |
 | `credits` | `playback` (10 per successful `/create`), `captions` (6 per `/transcript`), `probe` (the speed probe below), `test` (player test slot refills, `src/slots.js`) | Tunelio credits spent |
 | `unhandled_rejection` | – | a promise in the service rejected with nobody waiting on it and the service carried on (`src/server.js` `catchRejections`, 2026-11-10); a count of the service's own faults, nothing about a visitor. Exported from 0. The `unhandled_rejection` log event carries the error's class, its code and code locations, never its message |
-| `join` / `join_lang` | – / VRChat language | the bare search address the world loads once after join (answered `400 empty_query`). Only visitors who **allow untrusted URLs** send it: the closest thing to a per-language join count |
+| `join` / `join_lang` | – / VRChat language | the bare search address the world loads once after join (answered `400 empty_query`). Only visitors who **allow untrusted URLs** send it: the closest thing to a per-language join count. **Not the Unity editor's** play-mode loads (an agent's test run loads the same address; Everything-is-OK#1153): those count under `editor`. A search with nothing typed after the arrow (the tablet's own prefill, `qLen` 257 in `search_shape`) is counted here too, as before |
+| `editor` | `join` `search` `cc_list` | loads from the **Unity editor** (play mode, ClientSim: our own test runs; Everything-is-OK#1153), by what they were: the bare search address (instead of `join` and `join_lang`), a search with a query (instead of `search_lang` only: `search` still counts it, it is the load and the failure rate's denominator), a caption list load (instead of `cc_list_lang` only: `cc_list` still counts it). No language, no text. See "Telling the editor apart" below |
 
 `gauges`: `credits_remaining` (the last `X-Credits-Remaining` seen each day); `home_today` with keys `mb` `builds`
 `cap_mb` `workers` `cache_mb` (MB uploaded from the worker's cache today) `hour_mb` `hour_builds` (the rolling hour's builds and expected MB, #576) (the home relay's use today, its cap and the media workers connected; set every minute while the home relay is on, numbers only; the exporter sends Grafana today's rows only, Everything-is-OK#1124).
@@ -114,6 +115,25 @@ Poll rows: `polls` (one row per poll, source and metric) for 90 days; `poll_dail
 
 - **Channels monitor**: per-slot uptime, restarts and flash-check results, and which slots are down now, are read from
   its own database (`/var/lib/japharsworld-yt-monitor/monitor.db`, read only) when a report or `/stats` is built.
+
+### Telling the editor apart (Everything-is-OK#1153)
+
+`uaDevice` in `src/server.js` classes a request by its User-Agent (the class only is stored or logged, never the string): `android` (Android, Quest, Oculus; tested first), then `editor` for a `UnityPlayer` string **without `-DWR`** in the User-Agent and in `X-Unity-Version`, then `unity` (a `UnityPlayer` string with `-DWR`: VRChat's own PC client), `other`, `none` (no User-Agent). `search_shape` and `video_report` show it as `device`. `clientKind` (src/playback.js, what the ticket answer does by client) is unchanged: the editor's tablet is still a string load.
+
+| Client | What the service sees | Evidence |
+|---|---|---|
+| Unity editor 2022.3.22f1 (play mode, a bare `UnityWebRequest`) | `UnityPlayer/2022.3.22f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)`, `X-Unity-Version: 2022.3.22f1`, no `-DWR` | **observed** 2026-12-12 21:06:31Z at a local listener, from a bare `UnityWebRequest` GET by the editor's session. That the world's own string load in play mode sends the same is **inferred** (the SDK's `VRCSDK3.dll` references `UnityWebRequest` and holds no `User-Agent` literal; not decompiled); the owed check is an editor run after the deploy, read in `ops.mjs events` (`search_shape` with `device` `editor`) |
+| VRChat PC client | `UnityPlayer/6000.0.67f1-DWR (UnityWebRequest/1.0, libcurl/8.10.1-DEV)` | recorded in the code on 2026-10-30; not re-observed 2026-12-12. Production's 115 empty-address loads of 2026-12-11/12 all read `unity` |
+| Quest | Android in the string (`\bQuest\b`, Android, Oculus match first) | a fixture only, `UnityPlayer/6000.0.67f1-DWR (…) Android`; not observed. No Quest `join` appeared on production in those 36 hours (open observation: why is not known) |
+
+The counts and what each now includes:
+
+- `join`, `join_lang`: visitors' loads only; an editor load goes to `editor`/`join`.
+- `search_lang`: visitors' searches only. `search` is every search, the editor's too (the Search failure rate and the per-hour panel read it); the editor's are `editor`/`search`, so visitors' searches = `search` − `editor`/`search`.
+- `cc_list_lang`: visitors' only. `cc_list` is every caption list load; the editor's are `editor`/`cc_list`.
+- Not split, on purpose: `play`, `play_platform`, `play_route` and the rest of the playback counts (a player's User-Agent is not `UnityPlayer`, so the string is no handle; the dashboard's "includes the owner's testing in the TEST world" note stays on them), `more` (no language, no handle worth a key), `cc_track_lang` (a track's language, not the visitor's).
+
+**Known risk.** If VRChat ever ships a player whose string has no `-DWR`, its PC visitors would be counted as `editor`, and `join_lang` would fall to nothing for PC. It shows as `editor`/`join` rising with visitors' hours and not with our test sessions: `sum by (key) (increase(eiok_events_total{metric="editor"}[1d]))` (`node tools/prom.mjs`), or `/stats.json` `editor`. A joins panel that went quiet while `editor` kept pace with the room's visits is the sign. An old client without `-DWR` would do the same on a smaller scale. The fixtures `UnityPlayer/2022.3.22f1 (…)` in older scripts and notes (`Tools/bench-resolve.ps1`, 2026-10-19) are typed strings, not observations of either client.
 
 ## What is deliberately not collected
 

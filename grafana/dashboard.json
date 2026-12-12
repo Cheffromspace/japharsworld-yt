@@ -1127,7 +1127,7 @@
    "type": "timeseries",
    "id": 17,
    "title": "Searches, plays, joins (per hour)",
-   "description": "Searches, More pages, plays (once per room) and joins (the world's first load of the search address), each point counting the hour before it.",
+   "description": "Searches, More pages, plays (once per room) and joins (the world's first load of the search address), each point counting the hour before it. Searches include the Unity editor's test runs; joins do not (they count under editor, Everything-is-OK#1153).",
    "datasource": {
     "type": "prometheus",
     "uid": "${ds}"

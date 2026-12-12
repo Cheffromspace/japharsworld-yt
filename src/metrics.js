@@ -170,6 +170,9 @@ export const METRICS = {
   unhandled_rejection: ['daily', none], // a promise rejected with nobody waiting on it; the service carried on (src/server.js catchRejections)
   join: ['daily', none],
   join_lang: ['daily', isLang],
+  // Loads from the Unity editor (an agent's play-mode test run, Everything-is-OK#1153), kept out of join / join_lang /
+  // search_lang / cc_list_lang: the User-Agent class only (src/server.js uaDevice), no language, no text.
+  editor: ['daily', oneOf('join', 'search', 'cc_list')],
   credits_remaining: ['gauge', none],
   shard: ['hourly', (k) => /^\d{1,3}$/.test(k)],
 };

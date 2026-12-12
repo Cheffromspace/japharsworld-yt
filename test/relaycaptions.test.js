@@ -23,13 +23,14 @@ function fakeYtdlp(infos, warnings = []) {
 const empty = { language: 'en', subtitles: {}, automatic_captions: {} };
 const some = { language: 'en', subtitles: {}, automatic_captions: { 'en-orig': [{ ext: 'json3', url: 'x' }], fr: [{ ext: 'json3', url: 'x' }] } };
 
-test('caption job: an empty first list is asked for once more from web,mweb (2026-10-25)', async () => {
+test('caption job: an empty first list is asked for once more from mweb,web (2026-10-25; mweb first since Everything-is-OK#1146)', async () => {
   const y = fakeYtdlp([empty, some]);
   const logs = [];
   const r = await captionsJob({ videoId: 'aaaaaaaaaaa', want: null }, { ytdlp: 'yt-dlp', runner: y.runner, log: (l) => logs.push(l) });
   assert.equal(y.calls.length, 2);
   assert.ok(!y.calls[0].includes('--extractor-args'));
-  assert.equal(y.calls[1][y.calls[1].indexOf('--extractor-args') + 1], 'youtube:player_client=web,mweb');
+  // Not web first: yt-dlp 2026.12.06 crashes when the webpage client `web` leads (yt-dlp PR #18196; #1146).
+  assert.equal(y.calls[1][y.calls[1].indexOf('--extractor-args') + 1], 'youtube:player_client=mweb,web');
   assert.equal(r.retried, true);
   assert.deepEqual(r.info.auto, ['en-orig', 'fr']);
   assert.equal(logs[0].event, 'captions_list');
@@ -47,6 +48,79 @@ test('caption job: yt-dlp runs with warnings on and its WARNING lines come back'
   assert.equal(r.reason, 'no_captions');
   assert.deepEqual(r.warnings, ['WARNING: [youtube] aaaaaaaaaaa: something', 'WARNING: [youtube] aaaaaaaaaaa: something']);
   assert.deepEqual(warningsFrom('[debug] x\nWARNING: a\nWARNING: a\nERROR: b\nWARNING: c'), ['WARNING: a', 'WARNING: c']);
+});
+
+// ---- Everything-is-OK#1146: the empty-list retry breaking on its own ----
+// A fake yt-dlp whose list calls answer from `steps` in turn: an info object (written), or an Error to throw (with
+// stderr, as runWarn rejects). Track calls write a json3 file.
+function stepYtdlp(steps) {
+  const calls = [];
+  const runner = async (cmd, args) => {
+    calls.push(args);
+    const o = args[args.indexOf('-o') + 1].replace('%(id)s', 'aaaaaaaaaaa');
+    if (args.includes('--write-info-json')) {
+      const step = steps[calls.filter((a) => a.includes('--write-info-json')).length - 1];
+      if (step instanceof Error) throw step;
+      await writeFile(`${o}.info.json`, JSON.stringify(step));
+    } else {
+      const key = args[args.indexOf('--sub-langs') + 1].slice(1, -1);
+      await writeFile(`${o}.${key}.json3`, JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'hi' }] }] }));
+    }
+    return { stdout: '', warnings: [] };
+  };
+  return { runner, calls };
+}
+// What execFile rejects with when yt-dlp exits 1: the command line in the message, the ERROR line in stderr.
+function ytdlpError(errorText) {
+  const err = new Error(`Command failed: yt-dlp --js-runtimes node --no-cache-dir --skip-download --no-playlist -o /tmp/jyt-cc-x/%(id)s --extractor-args youtube:player_client=mweb,web --write-info-json --no-write-comments -- https://www.youtube.com/watch?v=aaaaaaaaaaa\n${errorText}`);
+  err.code = 1;
+  err.stderr = `WARNING: [youtube] aaaaaaaaaaa: something\n${errorText}\n`;
+  return err;
+}
+const CRASH = "ERROR: cannot access local variable 'new_player_ytcfg' where it is not associated with a value";
+
+test('#1146: the retry crashing after a clean empty first list keeps the empty answer (no_captions), and logs the ERROR line once', async () => {
+  for (const want of [null, { lang: 'en' }, { lang: 'native' }, { code: 'en', auto: true }]) {
+    const y = stepYtdlp([empty, ytdlpError(CRASH)]);
+    const logs = [];
+    const r = await captionsJob({ videoId: 'aaaaaaaaaaa', want }, { ytdlp: 'yt-dlp', runner: y.runner, log: (l) => logs.push(l) });
+    assert.equal(y.calls.length, 2, 'the first list, then the retry; no track call');
+    assert.deepEqual(r.info, { language: 'en', manual: [], auto: [] }, 'the first, empty list');
+    assert.equal(r.retried, true);
+    assert.equal(r.cues, null);
+    if (want?.lang) assert.equal(r.reason, 'no_captions');
+    if (want?.code) assert.equal(r.reason, 'no_track_in_language');
+    const failed = logs.filter((l) => l.event === 'captions_retry_failed');
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].message, CRASH, 'the ERROR line, not the command line');
+  }
+});
+
+test('#1146: the worker answers that job ok (no job_failed), so the server hears an empty list', async () => {
+  const y = stepYtdlp([empty, ytdlpError(CRASH)]);
+  const logs = [];
+  let answer = null;
+  const w = createWorker({ url: 'http://127.0.0.1:9', token: 't', name: 'test', version: 'test', polls: 1, log: (l) => logs.push(l), captionOpts: { runner: y.runner }, ytdlp: 'yt-dlp' });
+  answer = await w.handle({ id: 'j1', kind: 'captions', videoId: 'aaaaaaaaaaa', want: { lang: 'en' } });
+  assert.equal(answer.ok, true);
+  assert.equal(answer.captions.reason, 'no_captions');
+  assert.equal(answer.refusal, undefined);
+  assert.ok(!logs.some((l) => l.event === 'job_failed'));
+  assert.ok(logs.some((l) => l.event === 'captions_retry_failed'));
+});
+
+test('#1146 guard: a retry that finds tracks still returns them; a refused or too-large retry and a failing first list still fail the job', async () => {
+  const found = await captionsJob({ videoId: 'aaaaaaaaaaa', want: { lang: 'en' } }, { ytdlp: 'yt-dlp', runner: stepYtdlp([empty, some]).runner });
+  assert.equal(found.retried, true);
+  assert.deepEqual(found.info.auto, ['en-orig', 'fr']);
+  assert.ok(found.cues?.length > 0, 'the track is fetched from the retry\'s list');
+
+  const bot = ytdlpError("ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you're not a bot");
+  await assert.rejects(captionsJob({ videoId: 'aaaaaaaaaaa', want: null }, { ytdlp: 'yt-dlp', runner: stepYtdlp([empty, bot]).runner }), (e) => e === bot, 'a bot refusal on the retry still fails (back-off, yt_refusal)');
+  const big = Object.assign(new Error('info_too_large'), { code: 'info_too_large', bytes: 1 });
+  await assert.rejects(captionsJob({ videoId: 'aaaaaaaaaaa', want: null }, { ytdlp: 'yt-dlp', runner: stepYtdlp([empty, big]).runner }), (e) => e === big);
+  const first = ytdlpError(CRASH);
+  await assert.rejects(captionsJob({ videoId: 'aaaaaaaaaaa', want: null }, { ytdlp: 'yt-dlp', runner: stepYtdlp([first]).runner }), (e) => e === first, 'a failing FIRST list fails the job as before');
 });
 
 // ---- Everything-is-OK#968: caption files too large to read, and a second job for the same video ----

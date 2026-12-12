@@ -8,11 +8,12 @@
 //   warnings?: yt-dlp's WARNING lines, retried?: true when the list was asked for again (EMPTY_RETRY) }
 // Cues are src/cues.js cues; the server orders the list, caches and chunks (src/captionchain.js, src/blocks.js).
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, rm, access } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, access, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { escapeRe, readCapped, INFO_MAX_BYTES, TRACK_MAX_BYTES } from '../src/captions.js';
+import { escapeRe, readCapped, INFO_MAX_BYTES, TRACK_MAX_BYTES, TOO_LARGE } from '../src/captions.js';
+import { refusalClass } from '../src/refusal.js';
 import { cuesFrom, tracksFromInfo, codeOfKey, keyFor } from '../src/cues.js';
 import { orderTracks, pickTrack } from '../src/transcripts.js';
 
@@ -20,7 +21,14 @@ const FORMATS = ['json3', 'srv3', 'vtt'];
 // An empty first list is asked for once more at once from these clients (owner, 2026-10-25): the default clients answered
 // a 33-minute video with no captions at all twice in 27 s, then with 176 auto tracks 2 minutes later, and no warning
 // could say why because the job ran with --no-warnings. The warnings are kept now.
-const EMPTY_RETRY = ['--extractor-args', 'youtube:player_client=web,mweb'];
+// mweb first (Everything-is-OK#1146): yt-dlp 2026.12.06 crashes when the first client is the webpage client `web`
+// ("cannot access local variable 'new_player_ytcfg'", yt-dlp PR #18196, fixed after that release). Every one of the 96
+// caption jobs the Optiplex failed from 2026-12-07 to 12-12 was this retry, on videos with no captions; asked
+// mweb-first, one of them answered at once with no tracks (hand run, 2026-12-12). What the order could lose: nothing
+// seen so far; of 556 retries logged from 2026-10-26 to 2026-12-12, none found a track.
+const EMPTY_RETRY = ['--extractor-args', 'youtube:player_client=mweb,web'];
+// The ERROR line of a failed yt-dlp run (its stderr), else the start of the message (which begins with the command line).
+const errorLine = (err) => (String(err?.stderr ?? '').split(/\r?\n/).filter((l) => l.startsWith('ERROR:')).at(-1) ?? String(err?.message ?? err)).slice(0, 300);
 
 // yt-dlp's stdout and its WARNING lines (at most 5, 300 characters each, repeats once).
 export function runWarn(cmd, args, timeoutMs = 90_000) {
@@ -47,7 +55,7 @@ export const ytdlpArgs = (env = process.env) => (env.YTDLP_ARGS ?? '--js-runtime
 
 // The list step (yt-dlp --write-info-json, then the parse) in its own temp folder: { dir, infoFile, full, info, warnings,
 // retried }. The folder is removed here when the step fails, else by the last job using it (captionsJob).
-async function listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, maxInfoBytes }) {
+async function listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, maxInfoBytes, log = () => {} }) {
   const dir = await mkdtemp(join(tmp, 'jyt-cc-'));
   try {
     const warnings = [];
@@ -65,8 +73,21 @@ async function listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, max
     let retried = false;
     if (!info.manual.length && !info.auto.length) {
       retried = true;
+      const first = { full, info };
       await rm(infoFile, { force: true });
-      ({ full, info } = await readInfo(EMPTY_RETRY));
+      try {
+        ({ full, info } = await readInfo(EMPTY_RETRY));
+      } catch (err) {
+        // The retry only looks once more after a clean empty answer. When it breaks on its own (a yt-dlp bug: the 96
+        // failures of 2026-12-07..12), the first answer stands, so the visitor hears "no captions" as before rather than
+        // "temporarily unavailable". Still a failure: a file too large to read (the retry found something) and a
+        // YouTube refusal (the worker's back-off and the yt_refusal count must see it). One line, here, as jobs
+        // joining this list share it.
+        if (TOO_LARGE.includes(err?.code) || refusalClass(err) !== 'other') throw err;
+        log({ event: 'captions_retry_failed', id: videoId, message: errorLine(err) });
+        ({ full, info } = first);
+        await writeFile(infoFile, JSON.stringify(full)); // the track step loads it (--load-info-json)
+      }
     }
     return { dir, infoFile, full, info, warnings, retried };
   } catch (err) {
@@ -85,7 +106,7 @@ export async function captionsJob(job, { ytdlp, extraArgs = [], runner = runWarn
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw new Error('bad videoId');
   let entry = lists?.get(videoId);
   if (!entry) {
-    entry = { users: 0, step: listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, maxInfoBytes }) };
+    entry = { users: 0, step: listStep(videoId, { ytdlp, extraArgs, runner, tmp, timeoutMs, maxInfoBytes, log }) };
     if (lists) {
       lists.set(videoId, entry);
       // Settled: later jobs run their own list step (the signed URLs in it age).

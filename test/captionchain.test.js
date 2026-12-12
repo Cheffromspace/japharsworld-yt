@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/store.js';
@@ -9,6 +10,7 @@ import { Relay } from '../src/relay.js';
 import { CaptionChain } from '../src/captionchain.js';
 import { cuesFromJson3, keyFor } from '../src/cues.js';
 import { createWorker } from '../relay/worker.js';
+import { captionsJob } from '../relay/captions.js';
 import { config as base } from '../src/config.js';
 
 const TOKEN = 'secret-token';
@@ -165,6 +167,38 @@ test('no worker online: Tunelio answers with estimated words; a failing worker f
   assert.equal(r2.body.via, 'tunelio');
   assert.equal(s.logs.filter((l) => l.event === 'captions_source_failed').at(-1).via, 'worker');
   await s.offline(w);
+});
+
+// Everything-is-OK#1146 (2026-12-07..12, production): yt-dlp 2026.12.06 crashed on the worker's empty-list retry, so a
+// video with no captions read "temporarily unavailable". Through the real worker job, relay and chain: the retry's crash
+// keeps the first, empty answer, and the visitor hears no_captions; Tunelio is not asked.
+test('#1146: a worker whose empty-list retry crashes answers no_captions through the chain, not temporarily_unavailable', async (t) => {
+  const s = await start();
+  t.after(s.close);
+  const lists = [];
+  const runner = async (cmd, args) => {
+    if (!args.includes('--write-info-json')) throw new Error('no track call expected');
+    lists.push(args);
+    if (lists.length % 2 === 0) {
+      const err = new Error('Command failed: yt-dlp ... --extractor-args youtube:player_client=mweb,web ...');
+      err.code = 1;
+      err.stderr = "ERROR: cannot access local variable 'new_player_ytcfg' where it is not associated with a value\n";
+      throw err;
+    }
+    const o = args[args.indexOf('-o') + 1].replace('%(id)s', 'eeeeeeeeeee');
+    await writeFile(`${o}.info.json`, JSON.stringify({ language: null, subtitles: {}, automatic_captions: {} }));
+    return { stdout: '', warnings: [] };
+  };
+  s.startWorker((job) => captionsJob(job, { ytdlp: 'yt-dlp', runner }));
+  await s.waitOnline();
+  s.store.markPlayed(1, 7, 'eeeeeeeeeee');
+  const list = await s.get('/v1/1/cc?l=en');
+  assert.equal(list.status, 200);
+  assert.equal(list.body.available, false);
+  assert.equal(list.body.reason, 'no_captions');
+  assert.equal(lists.length, 2, 'the first list and the retry');
+  assert.deepEqual(s.tunelio.calls, []);
+  assert.ok(!s.logs.some((l) => l.event === 'captions_source_failed'));
 });
 
 test('a cached list from one source keeps its numbering when another source fetches a track', async (t) => {

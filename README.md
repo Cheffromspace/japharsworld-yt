@@ -53,7 +53,7 @@ This service works within that rule:
   an `"estimated"` track (uploader tracks, Tunelio, one-segment-per-sentence auto tracks) sends empty offsets, so the
   world shows no spoken-word highlight. Off (the default), estimated tracks carry word times spread by character count. Results are cached 7 days per video and track, except an empty list:
   YouTube sometimes answers with no captions for a video that has them, so the relay worker asks once more at once
-  from the `web,mweb` clients, a first empty list stands for 3 minutes and is then looked up once more on the next
+  from the `mweb,web` clients (a retry that breaks on its own keeps the first empty answer), a first empty list stands for 3 minutes and is then looked up once more on the next
   request, and a second is kept only `CAPTION_EMPTY_MINUTES` (30). The worker keeps yt-dlp's warnings
   (`captions_list` in its log; `warnings`, a count, on the server's `captions_via`). The CC list waits for the
   play's warm-up lookup instead of making its own. The picker's track

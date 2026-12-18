@@ -45,7 +45,8 @@ discord() {  # discord "<message>" [file] [second file]
   if [[ -n "$file" && -f "$file" ]]; then
     local extra=()
     [[ -n "$file2" && -f "$file2" ]] && extra=(-F "files[1]=@$file2")
-    curl -fsS -m 30 -F "payload_json=$payload" -F "files[0]=@$file" "${extra[@]}" "$DISCORD_WEBHOOK_URL" >/dev/null
+    # --form-string: with -F, curl reads a ; in the text as a field separator and Discord answers 400 (12-18, EIOK #1164).
+    curl -fsS -m 30 --form-string "payload_json=$payload" -F "files[0]=@$file" "${extra[@]}" "$DISCORD_WEBHOOK_URL" >/dev/null
   else
     curl -fsS -m 30 -H 'Content-Type: application/json' -d "$payload" "$DISCORD_WEBHOOK_URL" >/dev/null
   fi

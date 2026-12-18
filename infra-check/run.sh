@@ -19,7 +19,9 @@ LOG="$BASE/logs/$DATE.json"
 mkdir -p "$BASE/reports" "$BASE/logs"
 # One run at a time: a manual start during the timer's run would write the same report (#32).
 exec 9>"$BASE/.lock"
-flock -n 9 || { echo "another infra check is running"; exit 0; }
+# Wait, not skip: the triage poller (yt-infra-triage, every 2 min, about 1 s) holds the same lock, and on 12-10 and
+# 12-17 systemd woke both in the same second, so the weekly run skipped itself silently (EIOK #1164).
+flock -w 120 9 || { echo "another infra check is running (lock held over 120 s)"; exit 0; }
 # A summary left by an earlier run today would make a failed run look like a success.
 rm -f "$SUMMARY" "$SECURITY"
 # KEY=VALUE lines read as systemd's EnvironmentFile reads them, never run as shell code: an unquoted DISCORD_MENTION=<@id>

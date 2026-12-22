@@ -24,6 +24,17 @@
 // `at` on a cut is when the read reached it. The real cut can be seconds earlier (inferred): a slow reader leaves data in
 // the socket's buffer, so `lastByteAt` and `at` place a cut to within about the buffer / the rate, not exactly.
 
+// While Tunelio is down, or its last /create failed (src/outage.js, Everything-is-OK#1165): a small build (360p mp4) soon
+// after the failure and then every `downMs` (2 minutes) until it is back, also while visitors play, since their plays are
+// what waits for the answer; the hourly run goes on as it was. Its videos are the ones the last search returned and no
+// run used, so it doesn't ask the home relay, which is the busy path then, for a search each time: a video whose /create
+// failed goes back in the list, and only an empty list searches, at most every 10 minutes. No list and no worker: no
+// probe, and visitors' own builds end the outage (their plays go to Tunelio then, as home takes none). A failed /create
+// costs nothing (src/tunelio.js), an answered one 10 credits: ~20 per outage. At most 30 builds an hour, so 300
+// credits if every /create answered and no file came. No poller row: a 360p build would bend the speed charts.
+const DOWN_FIRST_MS = 5000;
+const DOWN_FILE_MS = 60_000; // a 360p file of 12-30 minutes; the fresh 30 MB one of 2026-10-23 took 3.4 s
+const DOWN_SEARCH_MS = 10 * 60_000;
 const QUERIES = ['documentary', 'video essay', 'history explained', 'science explained', 'cooking', 'travel vlog',
   'nature documentary', 'interview', 'lecture', 'short film', 'car review', 'game review'];
 const WARM_MS = 2000; // a first byte this fast means Tunelio already had the file: not a build, so not a speed sample
@@ -46,7 +57,8 @@ export class TunelioProbe {
   constructor({ tunelio, search, busy = () => 0, record = () => {}, meta, intervalMinutes = 20, quality = '1080p',
     fetcher = fetch, log = () => {}, now = () => Date.now(), random = Math.random,
     minSeconds = 12 * 60, maxSeconds = 30 * 60, timeoutMs = 150_000, queries = QUERIES, pairEvery = 3, pairQualities = ['720p', '1080p'],
-    dropMinutes = 0, dropCount = () => {}, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), dropStallMs = DROP_STALL_MS }) {
+    dropMinutes = 0, dropCount = () => {}, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), dropStallMs = DROP_STALL_MS,
+    outage = null, downMs = 0, downFirstMs = DOWN_FIRST_MS }) {
     this.tunelio = tunelio;
     this.search = search;       // (query, limit) → page { videos } or null (no worker)
     this.busy = busy;           // > 0 while a visitor's build or held player is in flight
@@ -70,6 +82,12 @@ export class TunelioProbe {
     this.sleep = sleep;
     this.dropStallMs = dropStallMs;
     this.dropAbort = null;
+    this.outage = outage;       // src/outage.js: told how each /create and file went
+    this.downMs = downMs;
+    this.downFirstMs = downFirstMs;
+    this.downTimer = null;
+    this.downSearchMs = -Infinity;
+    this.spare = [];            // fitting videos of the last search that no run used
     this.seen = new Set();      // video IDs probed by this process (memory only: IDs never reach the database)
     this.running = false;
     this.timer = null;
@@ -245,16 +263,19 @@ export class TunelioProbe {
     const t0 = this.now();
     let made;
     try { made = await this.tunelio.create(video.id, quality); } catch (err) {
+      this.outage?.failed(video.id, err);
       this.log({ event: 'tunelio_probe', format, pair, quality, id: video.id, ok: false, step: 'create', status: err.status, code: err.code });
       this.record(source, { ok: 0, ...extra });
       return { quality, ok: false };
     }
+    this.outage?.answered();
     const createMs = this.now() - t0;
     const mb = Math.round((made.fileSize ?? 0) / 1e5) / 10;
     const url = made.url + (format === 'hls' ? '&hls=1' : '&progressive=1');
     const t1 = this.now();
     let r;
     try { r = format === 'hls' ? await this.#hlsStart(url, t1) : await this.#firstByte(url); } catch (err) { r = { ok: false, error: String(err?.name ?? err) }; }
+    if (r.ok) this.outage?.worked(video.id); else this.outage?.noFile();
     const startMs = this.now() - t1;
     const warm = r.ok && startMs < WARM_MS;
     this.log({ event: 'tunelio_probe', format, pair, id: video.id, seconds: video.seconds, quality: made.quality || quality, mb, createMs, startMs,
@@ -281,16 +302,69 @@ export class TunelioProbe {
       }
       if (!page) return null; // no relay worker: don't search from the Linode for this
       const fits = (page.videos ?? []).filter((v) => !v.live && v.seconds >= this.minSeconds && v.seconds <= this.maxSeconds && !this.seen.has(v.id));
-      if (fits.length) return fits[Math.floor(this.random() * fits.length)];
+      if (fits.length) {
+        const video = fits[Math.floor(this.random() * fits.length)];
+        this.spare = fits.filter((v) => v !== video);
+        return video;
+      }
     }
     return null;
   }
 
-  #signal(started) { return AbortSignal.timeout(Math.max(1000, this.timeoutMs - (this.now() - started))); }
+  // Tunelio just failed (outage.onSuspect): a small build soon, then every downMs while it stays suspect.
+  watch() {
+    if (!(this.downMs > 0) || this.downTimer) return;
+    const next = (ms) => {
+      this.downTimer = setTimeout(async () => {
+        try { await this.downRun(); } catch (err) { this.log({ event: 'tunelio_probe', why: 'outage', error: String(err?.message ?? err).slice(0, 200) }); }
+        if (!this.downTimer) return; // stopped meanwhile
+        this.downTimer = null;
+        if (this.outage?.suspect) next(this.downMs);
+      }, ms);
+      this.downTimer.unref?.();
+    };
+    next(this.downFirstMs);
+  }
+
+  async downRun() {
+    if (!this.outage?.suspect) return null;
+    const video = await this.#spareVideo();
+    if (!video) { this.log({ event: 'tunelio_probe', why: 'outage', skipped: 'no_video' }); return null; }
+    const line = { event: 'tunelio_probe', why: 'outage', format: 'progressive', quality: '360p', id: video.id };
+    const t0 = this.now();
+    let made;
+    try { made = await this.tunelio.create(video.id, '360p'); } catch (err) {
+      if (err?.status === 0 || err?.status >= 500) this.spare.push(video); // nothing was made of it: good for another try
+      this.outage.failed(video.id, err);
+      this.log({ ...line, ok: false, step: 'create', status: err.status, code: err.code });
+      return { ok: false };
+    }
+    this.outage.answered();
+    this.seen.add(video.id);
+    const t1 = this.now();
+    let r;
+    try { r = await this.#firstByte(`${made.url}&progressive=1`, t1, DOWN_FILE_MS); } catch (err) { r = { ok: false, error: String(err?.name ?? err) }; }
+    if (r.ok) this.outage.worked(video.id); else this.outage.noFile();
+    this.log({ ...line, ok: r.ok, mb: Math.round((made.fileSize ?? 0) / 1e5) / 10, createMs: t1 - t0, startMs: this.now() - t1, status: r.status, error: r.error });
+    return { ok: r.ok };
+  }
+
+  // The next unused video that isn't the one that just failed (a second failure counts only on another one).
+  async #spareVideo() {
+    const take = () => { const i = this.spare.findIndex((v) => v.id !== this.outage.failedId); return i < 0 ? null : this.spare.splice(i, 1)[0]; };
+    const video = take();
+    if (video || this.now() - this.downSearchMs < DOWN_SEARCH_MS) return video;
+    this.downSearchMs = this.now();
+    const picked = await this.#pick();
+    if (picked) this.spare.push(picked);
+    return take();
+  }
+
+  #signal(started, timeoutMs = this.timeoutMs) { return AbortSignal.timeout(Math.max(1000, timeoutMs - (this.now() - started))); }
 
   // The first byte of a progressive link: Tunelio builds the whole file before it answers.
-  async #firstByte(url, started = this.now()) {
-    const res = await this.fetch(url, { headers: { range: 'bytes=0-0' }, signal: this.#signal(started) });
+  async #firstByte(url, started = this.now(), timeoutMs = this.timeoutMs) {
+    const res = await this.fetch(url, { headers: { range: 'bytes=0-0' }, signal: this.#signal(started, timeoutMs) });
     try { await res.body?.cancel(); } catch { /* ignore */ }
     return { ok: res.status === 200 || res.status === 206, status: res.status };
   }
@@ -325,5 +399,5 @@ export class TunelioProbe {
     return this;
   }
 
-  stop() { clearInterval(this.timer); this.timer = null; this.dropAbort?.abort(); }
+  stop() { clearInterval(this.timer); this.timer = null; clearTimeout(this.downTimer); this.downTimer = null; this.dropAbort?.abort(); }
 }

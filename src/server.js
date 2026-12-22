@@ -57,6 +57,7 @@ import { RefusalWatch } from './refusal.js';
 import { Metrics, noMetrics, lengthBucket, secondsBucket, sizeBucket, recordPoll, getMeta, setMeta, dayOf, REPORT_WHO, REPORT_KINDS, OUTCOME_WHO, OUTCOME_PLATFORMS, OUTCOME_PLANS, OUTCOMES } from './metrics.js';
 import { Adaptive, Pacer } from './adaptive.js';
 import { TunelioProbe } from './probe.js';
+import { TunelioOutage } from './outage.js';
 import { EventRing, opsRoute, gitHead } from './ops.js';
 import { TestSlots } from './slots.js';
 import { Home, mbPerSecond } from './home.js';
@@ -163,6 +164,10 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // Every paid /create, on this server's Playback or an injected one: a Tunelio build_route, with why the play's
   // request didn't go home (spendScope's route).
   if (playback instanceof Playback) playback.onPaid = ({ id, quality }) => routeEvent('tunelio', spendScope.getStore()?.route ?? 'default', { id, quality });
+  // Whether Tunelio is down (src/outage.js, Everything-is-OK#1165): told by this Playback and the probe below, read by
+  // tunelioSlow, the tablet's status and home's limits. onSuspect: a /create just failed, so the probe looks again soon.
+  const outage = new TunelioOutage({ alert, log: logJson, onSuspect: () => probe?.watch?.() });
+  if (playback instanceof Playback) playback.outage = outage;
   // Adaptive HLS, paced against the credits left until renewal (claude/play-latency.md).
   const metricsDb = () => (config.metricsPath && metrics.open ? metrics.open() : null);
   // Seed the speed estimate with the probe's builds of the last two hours, so a restart doesn't forget a slow period.
@@ -218,6 +223,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // A refusal at home within its 15 min window keeps AV1 plays to the start gap (src/home.js hammering, #764). Set here,
   // not in the constructor, as a home passed in by a test or built above comes before the watch.
   if (home) home.refusedRecently = () => refusals.recent();
+  // Home's own limits are a little looser while Tunelio is down (#1165); set here for the same reason.
+  if (home) home.looserPercent = () => (outage.down ? config.homeDownLooserPercent : 0);
   function refused(where, cls) {
     metrics.inc('yt_refusal', `${where}:${cls}`);
     if (where === 'home') cookieWatch.refused(cls);
@@ -534,14 +541,15 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   };
 
   // Tunelio speed over time (src/probe.js): its own client so its credits count as `probe`, not playback. It searches
-  // only through the relay worker, and waits while a visitor's build or held player is in flight.
-  if (probe === undefined && config.tunelioProbeMinutes > 0 && config.tunelioKey) {
+  // only through the relay worker, and waits while a visitor's build or held player is in flight. Its outage probe
+  // (watch) runs with TUNELIO_PROBE_MINUTES=0 too.
+  if (probe === undefined && (config.tunelioProbeMinutes > 0 || config.tunelioDownProbeMs > 0) && config.tunelioKey) {
     const probeDb = () => (config.metricsPath && metrics.open ? metrics.open() : null);
     const kept = new Map();
     const probeTunelio = new Tunelio({ key: config.tunelioKey, onCredits: (left) => metrics.gauge('credits_remaining', '', left),
       onCall: ({ path, ok }) => { if (ok && path === '/create') metrics.inc('credits', 'probe', 10); } });
     probe = new TunelioProbe({
-      tunelio: probeTunelio, quality: config.tunelioProbeQuality, intervalMinutes: config.tunelioProbeMinutes, log: logJson,
+      tunelio: probeTunelio, quality: config.tunelioProbeQuality, intervalMinutes: config.tunelioProbeMinutes, log: logJson, outage, downMs: config.tunelioDownProbeMs,
       dropMinutes: config.tunelioDropMinutes, dropCount: (key, n) => metrics.inc('tunelio_drop', key, n),
       search: (query, limit) => (relay.enabled && relay.online('search').length ? relay.search(query, limit, { timeoutMs: config.relayWaitMs }) : null),
       busy: () => busy() + (Date.now() < (playback.pausedUntil ?? 0) ? 1 : 0),
@@ -670,7 +678,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     const count = (st) => jobs.filter((j) => j.state === st).length;
     return {
       version: gitHead(), uptimeS: Math.round((now - startedAt) / 1000), busy: busy(), holding, cookies: cookieWatch.state(),
-      tunelio: { enabled: tunelio.enabled, credits: tunelio.credits, pausedS: Math.max(0, Math.round(((playback.pausedUntil ?? 0) - now) / 1000)) },
+      tunelio: { enabled: tunelio.enabled, credits: tunelio.credits, pausedS: Math.max(0, Math.round(((playback.pausedUntil ?? 0) - now) / 1000)), ...outage.state() },
       builds: { building: count('building'), ready: count('ready'), failed: count('failed'),
         inFlight: jobs.filter((j) => j.state === 'building').map((j) => ({ format: j.format, quality: j.quality, mb: j.mb, seconds: j.seconds,
           elapsedS: Math.round((now - j.startedMs) / 1000), etaS: playback.etaSeconds?.(j) ?? null })),
@@ -715,7 +723,25 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // Which build a ticket uses: { quality, hls, mode } (mode null = plans off: the room's quality, progressive).
   async function choice(shard, data) {
     if (!adaptiveFor(shard, data)) return { quality: roomQuality(shard), hls: false, mode: null };
-    const mode = await adaptive.plan(data, upgradeMode(shard));
+    return outage.down ? downChoice(shard, data) : planChoice(await adaptive.plan(data, upgradeMode(shard)));
+  }
+  // While Tunelio is down (#1165): planning asks /create for the video's size, which would be a second 6 s wait for a play
+  // home can't take. So the plan already made, else a build that is there, else the lower rung, whose one /create is the
+  // play's only try. Not kept as the video's plan.
+  function downChoice(shard, data) {
+    const upgrade = upgradeMode(shard);
+    const planned = adaptive.planned?.(data, upgrade);
+    if (planned) return planChoice(planned);
+    return (upgrade === 'never' ? [] : ['direct', 'adaptive']).map(planChoice).find((c) => buildReady(data, c)) ?? planChoice('lower');
+  }
+  const buildReady = (data, c) => playback.peek?.(data, c.quality, { hls: c.hls })?.state === 'ready' && !playback.wouldBuild?.(data, c.quality, { hls: c.hls });
+  // Down, but the build this play would open is there already (its link still good): used as before, not made again at home.
+  function readyWhileDown(shard, data, hlsTicket) {
+    if (!outage.down) return false;
+    const c = adaptiveFor(shard, data) ? downChoice(shard, data) : { quality: roomQuality(shard), hls: false, mode: null };
+    return buildReady(data, hlsTicket ? hlsChoice(c) : c);
+  }
+  function planChoice(mode) {
     if (mode === 'direct') return { quality: adaptive.upper, hls: false, mode };
     if (mode === 'adaptive') return { quality: adaptive.lower, hls: true, mode };
     if (mode === 'start') return { quality: adaptive.start, hls: true, mode };
@@ -740,7 +766,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // today's credits are within the pacer's allowance (owner, 2026-10-23); live streams stay on youtube.com. A session
   // already there (late joiners, replays) is reused whatever the reason.
   const tooBig = new Map(); // video id → when home:too_big was last counted for it
-  function homeWhy(data, quality, hlsTicket = false) {
+  function homeWhy(shard, data, quality, hlsTicket = false) {
     if (!home.enabled || data.live) return null;
     const s = home.peek(data, quality);
     // A session the race started for a Quest (raceHome) isn't a reason for a PC player to reuse it: a growing playlist
@@ -771,7 +797,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       return home.other?.(data, quality) ? 'reuse' : null;
     }
     if (!tunelio.enabled || Date.now() < (playback.pausedUntil ?? 0)) return 'tunelio_off';
-    if (tunelioSlow()) return 'tunelio_slow';
+    if (tunelioSlow()) return readyWhileDown(shard, data, hlsTicket) ? null : 'tunelio_slow';
     // Many Tunelio builds at once (TUNELIO_BUSY_BUILDS) while home has a free stream: spread the load (owner, 2026-11-04:
     // "load balance home and tunelio ... while not blowing up either").
     if (config.tunelioBusyBuilds > 0 && (playback.building?.() ?? 0) >= config.tunelioBusyBuilds) return 'tunelio_busy';
@@ -794,8 +820,9 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
     if (spend?.near?.() && playback.wouldBuild?.(data, playback.quality ?? config.tunelioQuality)) return 'near_budget';
     return null;
   }
-  // Tunelio timed out within the last TUNELIO_SUSPECT_SECONDS: another /create would likely time out too.
-  const tunelioSlow = () => tunelio.enabled && Date.now() - (tunelio.timedOutAt || -Infinity) < config.tunelioSuspectMs;
+  // Tunelio is down (src/outage.js: two failures in a row, until it works again), or timed out within the last
+  // TUNELIO_SUSPECT_SECONDS (one timeout): another /create would likely fail too.
+  const tunelioSlow = () => tunelio.enabled && (Date.now() - (tunelio.timedOutAt || -Infinity) < config.tunelioSuspectMs || outage.down);
   // A ready home session for a player: wait for its playlist to finish when that is due within HOME_SETTLE_SECONDS
   // (src/home.js settle), then where to send the player.
   async function homeWhere(s) {
@@ -1282,8 +1309,16 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       return { v: API, shard, t: n, room: roomQuality(shard), ...st, ...meta(t.data) };
     }
     const hq = homeQuality(shard, t.data);
-    const hw = hlsTicket && !config.homeAndroid ? null : homeWhy(t.data, hq, hlsTicket);
-    const hs = hw ? homeKeep(t.data, hq, startHome(shard, t.data, hq, hw)) : null;
+    const hw = hlsTicket && !config.homeAndroid ? null : homeWhy(shard, t.data, hq, hlsTicket);
+    // While Tunelio is down a status read starts no home build, the play does (coordinator, 2026-12-22, #1165): home's hour
+    // of 10 builds would be gone after two minutes of browsing (about 6 rows a minute seen on prod, #1159), and nothing
+    // here tells a selected row from a played one. The world hands the player its address whatever this says
+    // (EverythingIsOKYouTubeSearch.cs Play, read 2026-12-22): the visitor waits out the home build (~7.5 s) at
+    // "Connecting" instead of finding it done. `plan` and `quality` are the ones the play will have, because the world
+    // stops asking at the first plan it reads and shows them as the badge. Home can't take it: on to Tunelio as before.
+    const unasked = outage.down && hw && hw !== 'reuse';
+    if (unasked && homeCanStart(t.data, hq)) return { v: API, shard, t: n, room: roomQuality(shard), state: 'idle', plan: 'home', quality: hq, ...meta(t.data) };
+    const hs = hw && !unasked ? homeKeep(t.data, hq, startHome(shard, t.data, hq, hw)) : null;
     if (hs && hs.state !== 'failed' && !leaveHome(hs, hlsTicket, { count: false })) { home.used?.(hs); return { v: API, shard, t: n, room: roomQuality(shard), ...homeStatus(hs), ...meta(t.data) }; }
     if (hlsTicket && playback.tooLong?.(t.data.id)) return 'too_long';
     let c = await choice(shard, t.data);
@@ -1439,7 +1474,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       // Unity's Android player on a .m3u8 ticket (#584): it plays only files, so never home's HLS; always the mp4 below.
       const unityPlayer = config.questMp4 && hlsTicket && android && kind === 'other' && !t.data.live;
       const homeOk = hlsTicket ? config.homeAndroid && !unityPlayer : !android && !questResolver;
-      const why = !where && homeOk ? homeWhy(t.data, hq, hlsTicket) : null;
+      const why = !where && homeOk ? homeWhy(shard, t.data, hq, hlsTicket) : null;
       // Everything-is-OK#749: on a plain ticket VRChat's resolver can't be told apart: a Quest's sends the same Windows
       // Chrome UA as a PC's (staging 2026-11-13 18:26Z), and only the player that asks next shows which it is
       // (AVProMobileVideo vs NSPlayer). So the resolver never starts a new home session there: it is sent on, and the
@@ -1491,7 +1526,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
         c = await choice(shard, t.data);
         // The plan's own /create (or another play's) just timed out: home now, not another /create that would likely
         // time out too (2026-10-23: two 12 s timeouts in a row, 48 s from pick to picture).
-        if (resolverPlain && homeOk && !hs && tunelioSlow() && home.worker() && homeCanStart(t.data, hq)) {
+        const toHome = homeOk && !hs && tunelioSlow() && home.worker() && !readyWhileDown(shard, t.data, hlsTicket);
+        if (resolverPlain && toHome && homeCanStart(t.data, hq)) {
           // As above (#749): the player starts home, the resolver is sent on.
           metrics.inc('home', 'defer');
           logJson({ event: 'play_defer', shard, n, id: t.data.id, held: Date.now() - started, home: true, reason: 'player' });
@@ -1499,7 +1535,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
           return res.end(body);
         }
-        const slow = homeOk && !hs && tunelioSlow() && home.worker() ? startHome(shard, t.data, hq, 'tunelio_slow') : null;
+        const slow = toHome ? startHome(shard, t.data, hq, 'tunelio_slow') : null;
         if (slow && slow.state !== 'failed') {
           if (resolver) {
             metrics.inc('home', 'defer');
@@ -1652,6 +1688,16 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
             }
             if (homeOk && home.enabled && av1HomeFor(t.data, hq) && !waited.home) homeFor = 'av1';
           }
+        }
+        // The resolver's own /create failed (the first of an outage: once Tunelio is known to be slow or down it was sent on
+        // above): on to the player, which starts home, instead of youtube.com's 360p while home has room (#1165; inferred
+        // to be how two plays got 360p on 2026-12-22).
+        if (resolverPlain && homeOk && !hs && where.via === 'youtube' && where.reason === 'tunelio_failed' && homeCanStart(t.data, hq)) {
+          metrics.inc('home', 'defer');
+          logJson({ event: 'play_defer', shard, n, id: t.data.id, held: Date.now() - started, home: true, reason: 'tunelio_failed' });
+          const body = Buffer.from('<!doctype html><title>Preparing</title><p>The video is still being prepared. Play it again in a moment.</p>');
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
+          return res.end(body);
         }
         // Tunelio's build failed: home before youtube.com's 360p, for a player that can take home's HLS, when a worker is free.
         if (!homeFor && !resolver && homeOk && where.ready && where.via === 'youtube' && /^(tunelio_failed|build_failed|too_long|budget)$/.test(where.reason ?? '') && home.worker()) homeFor = 'tunelio_failed';
@@ -1835,6 +1881,13 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
           for (const [k, v] of pcYoutube) if (v.until <= Date.now()) pcYoutube.delete(k);
           pcYoutube.set(`${shard}:${n}:${clientKey(req)}`, { id: t.data.id, until: Date.now() + pinWindow(t.data), reason, day: ipKeys.day });
         } else if (via !== 'youtube') pcYoutube.delete(`${shard}:${n}:${clientKey(req)}`);
+      }
+      // #1165: a Quest's player on a plain ticket got youtube.com, which it can't open, because its /create failed. Its
+      // resolver was sent on to it (it looks like a PC's, and home would take a PC), so on the retry that resolver gets
+      // youtube.com, which it can resolve; else the two would go round for the whole outage. As long as playback.js keeps
+      // the failed build: short, as a PC behind the same address shares the mark.
+      if (!hlsTicket && android && via === 'youtube' && reason === 'tunelio_failed') {
+        pcYoutube.set(`${shard}:${n}:${clientKey(req)}`, { id: t.data.id, until: Date.now() + 30_000, reason, day: ipKeys.day });
       }
       countPlay(shard, t.data, { via, reason, location }, playPlatform(req.headers['user-agent'], hlsTicket));
       // Handed to a player: its idle time starts again (#1069). Here, where the answer goes out, not in homeWhere: a PC
@@ -2120,7 +2173,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   }
   // kept(): everything that remembers a visitor past the request, for the tests that check no raw IP is in it.
   const kept = () => ({ hits, ticketHits, playerHits, lookupWarms, outcomeHits, allowance, spend, adaptive, playback, pcYoutube, playerAsked });
-  return Object.assign(handler, { relay, checkWorkers, sweep, metrics, probe, refusals, home, kept, logJson });
+  return Object.assign(handler, { relay, checkWorkers, sweep, metrics, probe, refusals, home, outage, kept, logJson });
 }
 
 // A promise rejected with nobody waiting on it ends a Node process by default, and with this one every held player and

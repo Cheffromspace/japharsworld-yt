@@ -110,9 +110,9 @@ const FREE_CHECK_MS = 5_000; // a build's uploads look at the disk's free space 
 
 export class Home {
   constructor({ relay, dir, base = 'https://yt.japharsworld.com/home', enabled = false, dailyBuilds = 40, dailyMb = 10_000,
-    hourBuilds = 0, hourMb = 0, hourMbExemptSeconds = 0, startGapMs = 0, av1GapMs = 0, av1HourBuilds = 4, refusedRecently = () => false, itemMaxMb = 0, keepHours = 12, maxGb = 8, freeFloorGb = 0, freeMb = null, readyMs = 30_000, segmentHoldMs = 20_000, startPrecise = false, seekWant = false, idleMs = 0, tz = 'America/Chicago',
+    hourBuilds = 0, hourMb = 0, hourMbExemptSeconds = 0, startGapMs = 0, av1GapMs = 0, av1HourBuilds = 4, refusedRecently = () => false, itemMaxMb = 0, keepHours = 12, maxGb = 8, freeFloorGb = 0, freeMb = null, readyMs = 30_000, segmentHoldMs = 20_000, startPrecise = false, seekWant = false, idleMs = 0, looserPercent = () => 0, tz = 'America/Chicago',
     now = () => Date.now(), log = () => {}, onEvent = () => {} }) {
-    Object.assign(this, { relay, dir, base, enabled, dailyBuilds, dailyMb, hourBuilds, hourMb, hourMbExemptSeconds, startGapMs, av1GapMs, av1HourBuilds, refusedRecently, itemMaxMb, keepHours, maxGb, freeFloorGb, readyMs, segmentHoldMs, startPrecise, seekWant, idleMs, tz, now, log, onEvent });
+    Object.assign(this, { relay, dir, base, enabled, dailyBuilds, dailyMb, hourBuilds, hourMb, hourMbExemptSeconds, startGapMs, av1GapMs, av1HourBuilds, refusedRecently, itemMaxMb, keepHours, maxGb, freeFloorGb, readyMs, segmentHoldMs, startPrecise, seekWant, idleMs, looserPercent, tz, now, log, onEvent });
     // The disk's free MB where the sessions are (injectable for tests); Infinity when it can't be read.
     this.freeMb = freeMb ?? (() => { try { const f = statfsSync(this.dir); return (f.bavail * f.bsize) / 1e6; } catch { return Infinity; } });
     this.freeCheckedMs = 0;
@@ -266,7 +266,15 @@ export class Home {
     const total = workers.every((w) => max[w] != null) ? workers.reduce((n, w) => n + max[w], 0) : null;
     return { active, max: total, free: Boolean(this.worker()) };
   }
-  capped() { const d = this.#today(); return d.builds >= this.dailyBuilds || d.mb >= this.dailyMb; }
+  // The limits in force now: the settings, or looserPercent() looser while Tunelio is down (Everything-is-OK#1165, set by
+  // src/server.js: HOME_DOWN_LOOSER_PERCENT). Builds are rounded down (8 at 25 % is 10, 9 is 11); 0 (off) stays 0. The
+  // AV1 gap and hammering() keep their own numbers: they say how hard home pulls on YouTube, whatever Tunelio does.
+  limits() {
+    const p = 100 + (this.looserPercent() || 0);
+    return { dailyBuilds: Math.floor(this.dailyBuilds * p / 100), dailyMb: this.dailyMb * p / 100,
+      hourBuilds: Math.floor(this.hourBuilds * p / 100), hourMb: this.hourMb * p / 100, startGapMs: this.startGapMs * 100 / p };
+  }
+  capped() { const d = this.#today(), l = this.limits(); return d.builds >= l.dailyBuilds || d.mb >= l.dailyMb; }
 
   // Bursts (Everything-is-OK#576, owner 2026-11-06): the home IP's first bot refusals (2026-11-06 07:23Z) came after
   // 15 builds and 44.7 GB in seven hours, one video 20.6 GB, two builds a second apart. So besides the daily caps a new
@@ -280,10 +288,10 @@ export class Home {
   // Tunelio's AV1 HLS and the PC (its 720p AV1 too) on the youtube.com 302, and the room never played.
   limit({ av1 = false } = {}) {
     if (this.capped()) return 'day';
-    const h = this.#hour();
+    const h = this.#hour(), l = this.limits();
     // The hour's MB is checked per video (blocks), so the videos exempt from it are never held back by it.
-    if (this.hourBuilds > 0 && h.builds >= this.hourBuilds) return 'hour';
-    if (this.startGapMs > 0 && this.now() - this.lastStartMs < this.startGapMs && !(av1 && !this.hammering())) return 'gap';
+    if (l.hourBuilds > 0 && h.builds >= l.hourBuilds) return 'hour';
+    if (l.startGapMs > 0 && this.now() - this.lastStartMs < l.startGapMs && !(av1 && !this.hammering())) return 'gap';
     return null;
   }
   // Whether home is pulling hard on YouTube now, so an AV1 play keeps the start gap (owner's OK of the thresholds,
@@ -315,8 +323,8 @@ export class Home {
   blocks(data, quality) {
     if (this.itemMaxMb > 0 && this.expectedMb(data, quality) > this.itemMaxMb) return 'big';
     if (this.hourMbExemptSeconds > 0 && (data.seconds ?? 0) >= this.hourMbExemptSeconds) return null;
-    const hour = this.#hour();
-    if (this.hourMb > 0 && hour.builds > 0 && hour.mb - this.#droppedHourMb(data, quality) + this.expectedMb(data, quality) > this.hourMb) return 'hour';
+    const hour = this.#hour(), { hourMb } = this.limits();
+    if (hourMb > 0 && hour.builds > 0 && hour.mb - this.#droppedHourMb(data, quality) + this.expectedMb(data, quality) > hourMb) return 'hour';
     return null;
   }
   // The hour's MB of this video's build at this quality that was dropped unused (#1069) and is still in the hour: its
@@ -471,7 +479,7 @@ export class Home {
     this.#today().builds++;
     this.#saveDay();
     // An AV1 build let through the start gap (#764): logged with how long after the last real download it started.
-    if (av1 && this.startGapMs > 0 && this.now() - this.lastStartMs < this.startGapMs) this.log({ event: 'home_av1_gap', id: s.id, quality, afterMs: this.now() - this.lastStartMs });
+    if (av1 && this.now() - this.lastStartMs < this.limits().startGapMs) this.log({ event: 'home_av1_gap', id: s.id, quality, afterMs: this.now() - this.lastStartMs });
     // A rebuild of a build dropped unused (#1069): the dropped build's MB move to this one, so the hour holds one expected
     // build of the video, counted from now; the dropped entry stays a build (0 MB) for hourBuilds, the gap and av1. If
     // this build turns out a cache upload (put), they go back to the dropped entry, which did download from YouTube.
@@ -799,11 +807,12 @@ export class Home {
     const all = [...this.byToken.values()];
     const d = this.#today();
     const { active, max } = this.load();
+    const l = this.limits(); // those in force, so what compares today with the cap (Grafana's alerts) is right in an outage too
     return { enabled: this.enabled, workers: this.relay?.capable?.('media') ?? [], streams: { active, max },
       today: { builds: d.builds, mb: Math.round(d.mb), cacheHits: d.cacheHits ?? 0, cacheMb: Math.round(d.cacheMb ?? 0) },
-      cap: { builds: this.dailyBuilds, mb: this.dailyMb, storedGb: this.maxGb },
-      hour: (() => { const h = this.#hour(); return { builds: h.builds, mb: Math.round(h.mb), capBuilds: this.hourBuilds, capMb: this.hourMb }; })(),
-      limit: this.enabled ? this.limit() : null, startGapS: Math.round(this.startGapMs / 1000), idleS: this.idleMs / 1000, av1GapS: this.av1GapMs / 1000, hammering: this.enabled ? this.hammering() : null, hourMbExemptS: this.hourMbExemptSeconds, itemMaxMb: this.itemMaxMb,
+      cap: { builds: l.dailyBuilds, mb: l.dailyMb, storedGb: this.maxGb },
+      hour: (() => { const h = this.#hour(); return { builds: h.builds, mb: Math.round(h.mb), capBuilds: l.hourBuilds, capMb: l.hourMb }; })(),
+      limit: this.enabled ? this.limit() : null, startGapS: Math.round(l.startGapMs / 1000), looserPercent: this.looserPercent() || 0, idleS: this.idleMs / 1000, av1GapS: this.av1GapMs / 1000, hammering: this.enabled ? this.hammering() : null, hourMbExemptS: this.hourMbExemptSeconds, itemMaxMb: this.itemMaxMb,
       building: all.filter((s) => s.state === 'building').length, ready: all.filter((s) => s.state === 'ready' && !s.ended).length,
       // A session ended as done and then failed (an old worker's late failure mark) counts once, as failed (verifier L6).
       ended: all.filter((s) => s.ended && s.state !== 'failed').length, failed: all.filter((s) => s.state === 'failed').length,

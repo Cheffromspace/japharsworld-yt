@@ -286,3 +286,12 @@ and nothing leaves home for "uneven" keyframes. Staging worker runs, 2026-10-27:
   fastest good rung's build (plus up to QUEST_AV1_GRACE_SECONDS, 5, for a higher one), not up to three builds in a row
   (a 720p HLS of 170 MB took 33 s); each rung's read is capped at QUEST_AV1_HLS_READ_SECONDS (4). Not measured on a
   real Quest yet.
+
+## Tunelio down for hours (Everything-is-OK#1165, 2026-12-22)
+- `/create` timed out or answered 503 on and off through the day. After one timeout plays went home for 2 minutes
+  (`TUNELIO_SUSPECT_SECONDS`); the next one then waited out another 6 s before it did, and two plays got youtube.com's
+  360p (inferred: a PC's resolver whose own `/create` failed got youtube.com even with room at home).
+- Now two failures in a row are remembered as down until two builds work again (README.md, "While Tunelio is down").
+- The cost of not building at home from a status read while down: the visitor waits for the home build after Play (~7.5 s,
+  one build observed 2026-12-22) instead of finding it done. The reason: home's hour would be used up by browsing.
+- Not seen in a client yet: the staging proof is a simulated outage with a PC and a Quest.

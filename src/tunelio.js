@@ -2,7 +2,8 @@
 //   GET /create?url=&quality=   10 credits → a signed tunnel link (a few hours), streamed from Tunelio's servers
 //   GET /transcript?url=&lang=&type=&format=json   6 credits → one caption track + the list of all tracks
 // The API key stays on this server; visitors only ever see the tunnel link.
-// Failed calls (4xx/5xx) cost nothing. Every successful answer carries X-Credits-Remaining.
+// Failed calls (4xx/5xx) cost nothing (observed for /create on 2026-12-22: 4 timeouts and 3 503s, 0 credits off the
+// balance; one that answered and whose file then gave a 524 did cost 10). Every successful answer carries X-Credits-Remaining.
 
 export class TunelioError extends Error {
   constructor(status, code, message) {

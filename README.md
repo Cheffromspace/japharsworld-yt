@@ -255,7 +255,7 @@ one, f331bcc) and never for live streams:
 5. Tunelio's build failed (before youtube.com's 360p), or a Tunelio call timed out in the last
    `TUNELIO_SUSPECT_SECONDS` (120; `tunelio_slow`): `/create` normally answers in under 2 s and gives up after
    `TUNELIO_CREATE_TIMEOUT_SECONDS` (6), and when it doesn't answer it rarely does on the next try either
-   (2026-10-23: two 12 s timeouts in a row, 48 s from pick to picture),
+   (2026-10-23: two 12 s timeouts in a row, 48 s from pick to picture); or Tunelio is down (also `tunelio_slow`, below),
 6. on a `.m3u8` ticket with `HOME_ANDROID=on`: Tunelio's HLS build is AV1 (read from its init segment), which the
    Quest 2 can't decode; home is always H.264 + AAC. Counted as `adaptive`/`android_av1` whether or not the flag is on.
    A higher rung of an adaptive master that turns out AV1 is answered, for a Quest player, with the best H.264 rung
@@ -334,6 +334,27 @@ plays after it found no worker).
 bot, rate or potoken refusal at home in the last 15 minutes. Only the gap: the day and hour caps, the hour's MB and the
 free streams still hold. Such a start logs `home_av1_gap` (how long after the last real download); `/ops/state` shows
 `hammering`. When hammering, the Quest gets its H.264 rung (item 6) and the PC its 720p or youtube.com.
+
+**While Tunelio is down** (`src/outage.js`, Everything-is-OK#1165, owner 2026-12-22): two `/create` failures in a row (a
+timeout, a network error or a 5xx) on two different videos, by visitors' builds or the probe, mark it down, with no time
+limit. A refusal of the video or a 4xx counts neither way. Until it is back:
+- a new play home can take goes home at once, with no wait on Tunelio; a Tunelio build that is ready is still used;
+- a play home can't take tries `/create` once (no size read for its plan first), then gets youtube.com;
+- a tablet's status read starts no home build, the play does: browsing would use up the hour's builds. It answers `state`
+  `idle` with `plan` `home` and the quality; a home session that is there is reported as ever;
+- home's day and hour limits are `HOME_DOWN_LOOSER_PERCENT` (25) higher and its start gap that much shorter: 8 builds an
+  hour are 10, 45 s are 36 s. Not the streams, a visitor's allowance or the disk. `/ops/state` shows the limits in force;
+- a small probe build (360p, 10 credits when `/create` answers, nothing when it doesn't) runs every
+  `TUNELIO_DOWN_PROBE_SECONDS` (120; 0 = none), the first a few seconds after a single failure already, on another video.
+
+Two different videos in a row whose file gave its first byte, a probe's or a visitor's, end it. Discord gets one message
+when it goes down and one when it is back. A restart forgets it; the next two failures set it again. `/ops/state` →
+`tunelio` has `down`, `downSince` and `failures`; the log has `tunelio_down` and `tunelio_up`.
+When a resolver's own `/create` on a plain ticket fails before that (`tunelio_failed`) and home has room, it is sent on
+to its player, which starts home, instead of getting youtube.com's 360p. A Quest's player on a plain ticket can't open
+home's HLS and gets youtube.com, which it can't open either, so for 30 s its resolver gets youtube.com as well (the
+per-client mark above). Known limit: a PC behind the same address whose resolver asks for that ticket in those 30 s gets
+youtube.com too; its player still gets home.
 
 **Quality and concurrency** (owner, 2026-10-25): home builds the room's own pick, or `HOME_QUALITY` (1080p) when
 the room hasn't picked, but 720p for a video whose 1080p files would be over `HOME_ITEM_MAX_GB` (6 GB by default since #576, about 2.9 h at

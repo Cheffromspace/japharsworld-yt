@@ -203,7 +203,7 @@ test('SV-084 /healthz carries its documented fields, and busy counts a held play
   assert.equal((await health()).busy, 0);
 });
 
-test('SV-025 SV-080 Tunelio errors: 401 alerts auth and pauses, 503 alerts tunelio_down, a 404 or 400 alerts nothing and does not pause', async () => {
+test('SV-025 SV-080 Tunelio errors: 401 alerts auth and pauses, one 5xx, a 404 or a 400 alert nothing and do not pause (two failures in a row do: test/outage.test.js)', async () => {
   const run = async (status) => {
     const alerts = [];
     const alert = Object.assign((kind) => alerts.push(kind), { resolve() {} });
@@ -216,10 +216,7 @@ test('SV-025 SV-080 Tunelio errors: 401 alerts auth and pauses, 503 alerts tunel
   assert.deepEqual(auth.alerts, ['auth']);
   assert.equal(auth.paused, true);
   assert.equal(auth.logs.find((o) => o.event === 'tunelio_error')?.status, 401);
-  const down = await run(503);
-  assert.deepEqual(down.alerts, ['tunelio_down']);
-  assert.equal(down.paused, false, 'a 5xx alerts but does not pause');
-  for (const status of [404, 400]) {
+  for (const status of [503, 404, 400]) {
     const quiet = await run(status);
     assert.deepEqual(quiet.alerts, [], `${status}: no alert`);
     assert.equal(quiet.paused, false);

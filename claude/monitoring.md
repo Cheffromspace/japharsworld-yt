@@ -422,7 +422,7 @@ Both bursts were tablet warm-ups of long videos at 720p HLS, and both hours also
   - `tunelio_probe` with `ok: false` (the speed probe's own `/create` or its own build failed, src/probe.js): a
     dashboard panel only, no alert
     (observed in code: tools/grafana.mjs has no rule on it). A visitor's failed `/create` is a `tunelio_error`, still
-    an error event, and raises the service's own "Tunelio is failing" Discord alert at 5xx (src/playback.js).
+    an error event; two in a row raise the service's own "Tunelio is failing" Discord alert (src/outage.js, #1165).
   - `tunelio_drop_open` / `tunelio_drop_reopen`: Grafana's `eiok-tunelio-reopen-fail` rule watches the same failures
     through `eiok_tunelio_probe_open_fail_total` and `eiok_tunelio_probe_reopen_fail_total` (observed in code).
   Re-check which log lines carry a status (the line after each call too, since `build_failed`'s status is on the next

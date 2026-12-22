@@ -127,6 +127,9 @@ export const config = {
   // Tunelio's /create timeout, and how long after a Tunelio timeout plays go home (when they can) instead of to Tunelio.
   tunelioCreateTimeoutMs: int('TUNELIO_CREATE_TIMEOUT_SECONDS', 6) * 1000,
   tunelioSuspectMs: int('TUNELIO_SUSPECT_SECONDS', 120) * 1000,
+  // While Tunelio is down or its last /create failed (src/outage.js, Everything-is-OK#1165): seconds between the small
+  // builds that find out whether it is back (src/probe.js). 0 = none; then only visitors' own builds can end the outage.
+  tunelioDownProbeMs: int('TUNELIO_DOWN_PROBE_SECONDS', 120) * 1000,
   // Tunelio builds running at once past which new plays go home first while home has a free stream (src/server.js
   // homeWhy, tunelio_busy; 0 = never). The busiest real minute had 9 builds (prod 2026-10-31); not measured against
   // Tunelio's own limits: a point to spread the load at, not a cap.
@@ -255,6 +258,10 @@ export const config = {
   // source (src/home.js blocks). 0 = none skip it.
   homeHourMbExemptHours: (() => { const v = Number.parseFloat(process.env.HOME_HOUR_MB_EXEMPT_HOURS ?? ''); return Number.isFinite(v) ? v : 4; })(),
   homeStartGapMs: int('HOME_START_GAP_SECONDS', 45) * 1000,
+  // How much looser home's own limits are while Tunelio is down, in percent (owner, 2026-12-22: "I'd say bump limits
+  // slightly"; 25 is the coordinator's number): the day's and the hour's builds and MB times 1.25, the start gap
+  // divided by it (src/home.js limits). Not the streams, a visitor's allowance or the disk. 0 = the same limits.
+  homeDownLooserPercent: Math.max(0, int('HOME_DOWN_LOOSER_PERCENT', 25)),
   // Everything-is-OK#764: an AV1 play's home build may start inside HOME_START_GAP_SECONDS unless a real download started
   // within this many seconds (or home is otherwise hammering YouTube, src/home.js hammering). 0 keeps the full gap for
   // AV1 plays too, as before.

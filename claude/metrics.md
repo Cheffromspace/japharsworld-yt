@@ -71,6 +71,14 @@ under 2 s, so Tunelio already had the file: no speed values), `create_s`, `start
 random public one, not anything a visitor searched or played. Due time and run count live in `meta`
 (`tunelio_probe_next`, `tunelio_probe_runs`) so restarts don't probe early.
 
+While Tunelio is down, or its last `/create` failed (`src/outage.js`, Everything-is-OK#1165), a small build runs as well
+every `TUNELIO_DOWN_PROBE_SECONDS` (120; 0 = off), also while visitors play and with `TUNELIO_PROBE_MINUTES=0`: one
+`/create` at 360p and the file's first byte, for a video the last search returned and no run used (a new search only
+when that list is empty, at most every 10 minutes). It writes no `polls` row, only a `tunelio_probe` log line with `why`
+`outage`. Cost: a failed `/create` takes no credits (observed 2026-12-22: 4 timeouts and 3 503s, 0 credits off the
+balance), so an outage costs about two answered ones, 20 credits (`credits`/`probe`), and a single failure at most one,
+10. Ceiling: were every `/create` answered and no file ever came, 30 an hour, 300 credits an hour until it ends.
+
 Connection-drop check (`TUNELIO_DROP_MINUTES`, off by default; Everything-is-OK#361): after a progressive run, the link
 that run paid for is read for that many minutes at playback speed (the file's own rate, at most 0.45 MB/s) and resumed at
 the byte reached after every cut. The read is skipped if a visitor's build or held player is in flight when it would

@@ -77,6 +77,7 @@ in `src/home.js`.
   test/home-idle.test.js covers it.
 - **Not covered:** the half-floor stop in `put` (free space under `freeFloorGb` x 500 while building); segment holds,
   `want()` and `#far`; the playlist text `file()` serves (absolute links, START, EVENT to VOD); `eta`, `settle`, `wait`;
+  `limits()` with `looserPercent` above 0 (the sweep runs at 0; `test/outage.test.js` covers it, #1165);
   `other`, `isUneven`; hand-outs (`used()`, stamped by `src/server.js`: in the sweep a session's last hand-out is its
   start or restart, so a Home that ignored hand-outs passes it; `test/home-idle.test.js` covers them); `load()` and
   `state()`; the HTTP routes in `src/server.js` that call `Home`; the

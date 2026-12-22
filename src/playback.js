@@ -40,10 +40,12 @@ export const SIZE_REFUSAL_MIN_MB = 4000;
 export class Playback {
   constructor({ tunelio, quality = '1080p', lowerQuality = '720p', maxMbForQuality = 1500, progressiveMaxMb = 6000,
     progressiveMaxSeconds = 12 * 3600, progressiveRetries = 2, marginSeconds = 20 * 60,
-    pauseMinutes = 10, restrictedHours = 24, alert = () => {}, log = () => {}, now = () => Date.now(), probe = null, onBuild = () => {}, stateFile = null, liveFile = null, spend = null, onPaid = () => {} }) {
+    pauseMinutes = 10, restrictedHours = 24, alert = () => {}, log = () => {}, now = () => Date.now(), probe = null, onBuild = () => {}, stateFile = null, liveFile = null, spend = null, onPaid = () => {}, outage = null }) {
     this.tunelio = tunelio;
     // Called with { id, quality } for every paid /create as it is made (src/server.js: the build_route event).
     this.onPaid = onPaid;
+    // Tunelio's down state (src/outage.js, Everything-is-OK#1165): told how every /create here went, and every file. null: none.
+    this.outage = outage;
     this.refusedLogged = new Map(); // "id@quality:format:reason" → when spend_refused was last logged
     this.quality = quality;
     // A file above maxMbForQuality MB at `quality` is made again at lowerQuality (10 more credits, roughly half the
@@ -318,8 +320,8 @@ export class Playback {
     // A refund on failure: Tunelio charges nothing for a failed call. A timeout on our side refunds too, though Tunelio
     // may have charged it (noted in src/spend.js).
     const entry = { made: null };
-    entry.promise = this.tunelio.create(id, quality).then((m) => { entry.made = m; this.#saveLive(); return m; },
-      (err) => { this.creates.delete(key); refund?.(); throw err; }); // failed calls cost nothing
+    entry.promise = this.tunelio.create(id, quality).then((m) => { entry.made = m; this.outage?.answered(); this.#saveLive(); return m; },
+      (err) => { this.creates.delete(key); refund?.(); this.outage?.failed(id, err); throw err; }); // failed calls cost nothing
     this.creates.set(key, entry);
     if (this.creates.size > 4000) for (const [k, e] of this.creates) if (e.made && e.made.expires * 1000 < this.now()) this.creates.delete(k);
     return entry.promise;
@@ -395,8 +397,6 @@ export class Playback {
           err.status === 402
             ? 'Tunelio is out of credits: search videos now play through YouTube at 360p.'
             : 'Tunelio refused the API key: search videos now play through YouTube at 360p.');
-      } else if (err.status === 503 || err.status >= 500 || err.status === 0) {
-        this.alert('tunelio_down', `Tunelio is failing (${err.status || err.code}); videos fall back to YouTube at 360p.`);
       }
       if (RESTRICTED.test(`${err.code ?? ''} ${err.message ?? ''}`)) {
         this.restrictedIds.set(id, this.now() + this.restrictedMs);
@@ -411,8 +411,7 @@ export class Playback {
       }
       return this.#finish(job, { ok: false, reason: 'tunelio_failed' });
     }
-    // /create answered: the all-clear for whichever of these alerted (sent only if it did).
-    this.alert.resolve?.('tunelio_down', 'Tunelio works again: videos play in HD.');
+    // /create answered: the all-clear for whichever of these alerted (sent only if it did). tunelio_down's is src/outage.js's.
     this.alert.resolve?.('credits_out', 'Tunelio has credits again: HD playback and captions are back.');
     this.alert.resolve?.('auth', 'Tunelio accepts the API key again: videos play in HD.');
     const expiresMs = made.expires * 1000 || this.now() + 3600_000;
@@ -451,7 +450,7 @@ export class Playback {
     job.expiresMs = expiresMs;
     job.reason = reason;
     const buildMs = job.endedMs - job.startedMs;
-    if (ok) this.learn(job.format, job.mb, buildMs);
+    if (ok) { this.learn(job.format, job.mb, buildMs); this.outage?.worked(job.id); }
     this.#saveLive();
     this.log({ event: ok ? 'tunelio_link' : 'build_failed', id: job.id, quality: job.quality, hls: job.format === 'hls', mb: job.mb, buildMs, seconds: job.seconds, reason,
       ...(ok && cachedBuild(job.mb, buildMs) ? { cached: true } : {}), ...(status !== undefined ? { status } : {}), ...(error ? { error } : {}) });

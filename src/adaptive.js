@@ -131,6 +131,12 @@ export class Adaptive {
     return [...this.forced].filter(([, f]) => f.until > this.now()).map(([id, f]) => ({ id, mode: f.mode, until: new Date(f.until).toISOString() }));
   }
 
+  // The plan already decided for a video, or null: no /create (src/server.js, while Tunelio is down).
+  planned(data, upgrade = 'paced') {
+    const hit = this.plans.get(data.id);
+    return hit && hit.upgrade === upgrade && hit.until > this.now() ? hit.mode ?? null : null;
+  }
+
   // 'lower' | 'direct' | 'adaptive' | 'start' for a video. upgrade: 'always' (the room picked 1080p) | 'never' (picked 720p) |
   // 'paced' (no pick). Concurrent callers share one decision.
   plan(data, upgrade = 'paced') {

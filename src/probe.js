@@ -30,8 +30,8 @@
 // run used, so it doesn't ask the home relay, which is the busy path then, for a search each time: a video whose /create
 // failed goes back in the list, and only an empty list searches, at most every 10 minutes. No list and no worker: no
 // probe, and visitors' own builds end the outage (their plays go to Tunelio then, as home takes none). A failed /create
-// costs nothing (src/tunelio.js), an answered one 10 credits: ~20 per outage. At most 30 builds an hour, so 300
-// credits if every /create answered and no file came. No poller row: a 360p build would bend the speed charts.
+// costs nothing (src/tunelio.js), an answered one 10 credits: ~20 per outage. While down at most 30 builds an hour, so 300
+// credits if every /create answered and no file came; single failures while up each start one more (claude/metrics.md). No poller row: a 360p build would bend the speed charts.
 const DOWN_FIRST_MS = 5000;
 const DOWN_FILE_MS = 60_000; // a 360p file of 12-30 minutes; the fresh 30 MB one of 2026-10-23 took 3.4 s
 const DOWN_SEARCH_MS = 10 * 60_000;

@@ -77,7 +77,9 @@ every `TUNELIO_DOWN_PROBE_SECONDS` (120; 0 = off), also while visitors play and 
 when that list is empty, at most every 10 minutes). It writes no `polls` row, only a `tunelio_probe` log line with `why`
 `outage`. Cost: a failed `/create` takes no credits (observed 2026-12-22: 4 timeouts and 3 503s, 0 credits off the
 balance), so an outage costs about two answered ones, 20 credits (`credits`/`probe`), and a single failure at most one,
-10. Ceiling: were every `/create` answered and no file ever came, 30 an hour, 300 credits an hour until it ends.
+10. Ceiling while it is down: were every `/create` answered and no file ever came, 30 an hour, 300 credits an hour until
+it ends. While it is up, each single failure starts a run of its own 5 s later, so many failures that never make two in
+a row can pass that: one every 30 s gave 72 runs, 720 credits, in an hour on a mocked clock (2026-12-22); never seen live.
 
 Connection-drop check (`TUNELIO_DROP_MINUTES`, off by default; Everything-is-OK#361): after a progressive run, the link
 that run paid for is read for that many minutes at playback speed (the file's own rate, at most 0.45 MB/s) and resumed at

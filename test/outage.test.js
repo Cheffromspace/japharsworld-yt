@@ -278,6 +278,14 @@ test('#1165 play: the same with no pin and with the video\'s plan forgotten', as
   assert.deepEqual([w.creates.length, w.jobs.length], [n, 0]);
 });
 
+test('#1165 play: a long video with a ready build goes home while down, as it does with Tunelio up', async (t) => {
+  const w = await world(t, { config: { homeLongMinutes: 5 } }); // the test video is 10 min
+  await w.playback.location({ id: 'aaaaaaaaaaa', seconds: 600 }, { quality: '720p' });
+  w.down();
+  assert.match(await w.where(PC), HOME);
+  assert.equal(w.logs.find((l) => l.event === 'build_route' && l.via === 'home')?.why, 'long');
+});
+
 test('#1165 play: home full while down: one /create, then youtube.com; home\'s failure does not loop on /create', async (t) => {
   const w = await world(t, { config: { homeDailyBuilds: 0 } });
   w.down();
@@ -319,7 +327,7 @@ test('#1165 Quest on a plain ticket while down: its player gets youtube.com, whi
 
 // The known limit: the mark is per ticket and client address, and a PC's resolver sends what a Quest's does. Skipping it
 // when home has a session would spare this PC and leave the household's Quest going round with no picture: worse than 360p.
-test('#1165 a PC and a Quest behind one address: within the 30 s the PC\'s resolver gets youtube.com too (known limit); its player gets home, which clears the mark', async (t) => {
+test('#1165 a PC and a Quest behind one address: within the 30 s the PC\'s resolver gets youtube.com too, so that load is 360p (known limit); a player\'s ask still gets home and clears the mark', async (t) => {
   for (const pcFirst of [true, false]) {
     const w = await world(t);
     w.down();

@@ -338,7 +338,8 @@ free streams still hold. Such a start logs `home_av1_gap` (how long after the la
 **While Tunelio is down** (`src/outage.js`, Everything-is-OK#1165, owner 2026-12-22): two `/create` failures in a row (a
 timeout, a network error or a 5xx) on two different videos, by visitors' builds or the probe, mark it down, with no time
 limit. A refusal of the video or a 4xx counts neither way. Until it is back:
-- a new play home can take goes home at once, with no wait on Tunelio; a Tunelio build that is ready is still used;
+- a new play home can take goes home at once, with no wait on Tunelio; a Tunelio build that is ready is still used
+  where it would be with Tunelio up (a long video goes home either way);
 - a play home can't take tries `/create` once (no size read for its plan first), then gets youtube.com;
 - a tablet's status read starts no home build, the play does: browsing would use up the hour's builds. It answers `state`
   `idle` with `plan` `home` and the quality; a home session that is there is reported as ever;
@@ -354,7 +355,7 @@ When a resolver's own `/create` on a plain ticket fails before that (`tunelio_fa
 to its player, which starts home, instead of getting youtube.com's 360p. A Quest's player on a plain ticket can't open
 home's HLS and gets youtube.com, which it can't open either, so for 30 s its resolver gets youtube.com as well (the
 per-client mark above). Known limit: a PC behind the same address whose resolver asks for that ticket in those 30 s gets
-youtube.com too; its player still gets home.
+youtube.com too, so that load plays at 360p.
 
 **Quality and concurrency** (owner, 2026-10-25): home builds the room's own pick, or `HOME_QUALITY` (1080p) when
 the room hasn't picked, but 720p for a video whose 1080p files would be over `HOME_ITEM_MAX_GB` (6 GB by default since #576, about 2.9 h at

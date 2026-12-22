@@ -797,7 +797,7 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
       return home.other?.(data, quality) ? 'reuse' : null;
     }
     if (!tunelio.enabled || Date.now() < (playback.pausedUntil ?? 0)) return 'tunelio_off';
-    if (tunelioSlow()) return readyWhileDown(shard, data, hlsTicket) ? null : 'tunelio_slow';
+    if (tunelioSlow() && !readyWhileDown(shard, data, hlsTicket)) return 'tunelio_slow'; // a ready build: the usual rules below
     // Many Tunelio builds at once (TUNELIO_BUSY_BUILDS) while home has a free stream: spread the load (owner, 2026-11-04:
     // "load balance home and tunelio ... while not blowing up either").
     if (config.tunelioBusyBuilds > 0 && (playback.building?.() ?? 0) >= config.tunelioBusyBuilds) return 'tunelio_busy';
@@ -862,7 +862,8 @@ export function createApp({ config = defaults, store, youtube = defaultYoutube, 
   // cap) must not reach another's resolver. Cleared when that client's PC player gets a file or home; kept for the pin's
   // window. A Quest behind the same address (a household, every desk test) shares it: its resolver, which sends a PC's
   // UA, then gets youtube.com too. The minute sweep drops a mark when its window ends or the day's key changes, whichever
-  // comes first (Everything-is-OK#782): it holds a client code, and the privacy page lists how long.
+  // comes first (Everything-is-OK#782): it holds a client code, and the privacy page lists how long. Since #1165 a Quest's
+  // player of a plain ticket sets it too, for 30 s, when its /create failed (below, at the answer).
   const pcYoutube = new Map();
   // Everything-is-OK#996: the video ticket each client's player asked for last in a shard ("shard:code" → { n, id, at,
   // day }), so a caption ask from that client is answered about it while its play is still held. The world asks for the

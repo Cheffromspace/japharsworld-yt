@@ -44,6 +44,14 @@ test('contact point: the mention only with an ID, only for firing critical alert
   for (const uid of RETIRED_RULES) assert.equal(sev[uid], undefined, uid);
 });
 
+// Owner, 2026-12-23: Grafana's own failed query looked like a critical security alert twice (12-09, 12-22). Only this rule
+// keeps its last state on a query error; the others still say when Grafana can't read.
+test('alert rules: a failed query keeps the security-change rule as it was, and still errors every other rule', () => {
+  const rules = alertRules('ds');
+  assert.deepEqual(rules.filter((r) => r.execErrState !== 'Error').map((r) => [r.uid, r.execErrState]), [['eiok-security-change', 'KeepLast']]);
+  assert.match(rules.find((r) => r.uid === 'eiok-security-change').data[0].model.expr, /changes\(eiok_security_hash\{[^}]*\}\[15m\]\)/, 'looks back 15 minutes, so a change during a short failure still fires');
+});
+
 // Critical alerts in their own channel (world #195, owner 2026-10-26); without DISCORD_CRITICAL_WEBHOOK all go to one.
 test('alert rules: critical ones go to the critical contact point when it is set, warnings stay', () => {
   const to = (o) => Object.fromEntries(alertRules('ds', o).map((r) => [r.uid, r.notification_settings.receiver]));

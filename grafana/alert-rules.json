@@ -2113,7 +2113,7 @@
   "condition": "C",
   "for": "0m",
   "noDataState": "OK",
-  "execErrState": "Error",
+  "execErrState": "KeepLast",
   "annotations": {
    "summary": "SECURITY: {{ $labels.item }} changed on the Linode (an authorized_keys file, the sshd auth settings or the ufw rules). Fine if it was planned; otherwise check it now."
   },

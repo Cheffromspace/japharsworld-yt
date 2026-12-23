@@ -471,6 +471,10 @@ nowhere in the public repo,** and its note carries no addresses, keys, ports or 
 attachment). A next step that needs the owner also gets the weekly "Owner task" card; for a security alert that card
 is only "Security finding on <host>, see the local report of <date>".
 
+`eiok-security-change` keeps its last state when Grafana's own query fails (`execErrState: KeepLast`; owner, 2026-12-23):
+a one-minute HTTP 500 from Grafana Cloud on 2026-12-09 and 12-22 each raised it with nothing changed. Every other rule
+still goes to Error on a failed query.
+
 The critical rules (`tools/grafana.mjs`, 2026-10-26): `eiok-search-down`, `eiok-public-down`, `eiok-short-down`
 (owner: "search service much more critical"), `eiok-ssh-unknown-login`, `eiok-security-change`,
 `eiok-sshd-not-hardened`, `eiok-linode-disk-88` (80 % is a warning; 70 %/80 % until 2026-10-27, when a full home

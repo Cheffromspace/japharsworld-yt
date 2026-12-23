@@ -583,8 +583,8 @@ export function contactPoint(url, mention, name = RECEIVER) {
 // critical: severity=critical rules go to the critical channel's contact point (push: when DISCORD_CRITICAL_WEBHOOK is
 // set; build: always, so the reviewed copy shows the routing).
 export function alertRules(dsUid, { critical = false } = {}) {
-  const rule = (uid, title, expr, { forM = 5, summary, noData = 'OK', severity = 'warning' }) => ({
-    uid, title, folderUID: FOLDER.uid, ruleGroup: 'everything-is-ok', condition: 'C', for: `${forM}m`, noDataState: noData, execErrState: 'Error',
+  const rule = (uid, title, expr, { forM = 5, summary, noData = 'OK', severity = 'warning', onError = 'Error' }) => ({
+    uid, title, folderUID: FOLDER.uid, ruleGroup: 'everything-is-ok', condition: 'C', for: `${forM}m`, noDataState: noData, execErrState: onError,
     annotations: { summary }, labels: { project: 'everything-is-ok', severity },
     notification_settings: { receiver: critical && severity === 'critical' ? CRITICAL_RECEIVER : RECEIVER },
     data: [
@@ -718,7 +718,11 @@ export function alertRules(dsUid, { critical = false } = {}) {
     // Linode security (owner, 2026-10-26): metrics/security.js counts every minute, over the last 10 minutes. Each
     // expression is positive when it fires (the condition is > 0).
     rule('eiok-ssh-unknown-login', 'SSH login from an unknown address', 'max(eiok_ssh_accepted_10m{host="linode",source="unknown"})', { forM: 0, severity: 'critical', summary: 'SECURITY: an SSH login on the Linode from an address not in SSH_KNOWN_SOURCES. Check `journalctl -t sshd -t sshd-session` there now.' }),
-    rule('eiok-security-change', 'Linode keys, sshd or ufw changed', 'max by (item) (changes(eiok_security_hash{host="linode"}[15m]))', { forM: 0, severity: 'critical', summary: 'SECURITY: {{ $labels.item }} changed on the Linode (an authorized_keys file, the sshd auth settings or the ufw rules). Fine if it was planned; otherwise check it now.' }),
+    // onError KeepLast (owner, 2026-12-23): Grafana Cloud's own query failed twice for a minute (HTTP 500 "no reservation is
+    // open with this ID", 2026-12-09 19:35Z and 12-22 07:56Z) and each looked like a critical security alert with nothing
+    // changed. The expression looks back 15 minutes, so a real change still fires at the next good read. A longer Grafana
+    // failure still alerts through the other rules, which keep Error.
+    rule('eiok-security-change', 'Linode keys, sshd or ufw changed', 'max by (item) (changes(eiok_security_hash{host="linode"}[15m]))', { forM: 0, severity: 'critical', onError: 'KeepLast', summary: 'SECURITY: {{ $labels.item }} changed on the Linode (an authorized_keys file, the sshd auth settings or the ufw rules). Fine if it was planned; otherwise check it now.' }),
     rule('eiok-sshd-not-hardened', 'Linode sshd hardening off', '1 - min(eiok_sshd_hardened{host="linode"})', { forM: 0, severity: 'critical', summary: 'SECURITY: sshd -T on the Linode allows password or keyboard-interactive login, or root by password.' }),
     rule('eiok-ssh-failed-spike', 'SSH failed attempts spike', 'sum(eiok_ssh_failed_10m{host="linode"}) > 20', { forM: 0, summary: 'Over 20 failed SSH attempts on the Linode in 10 minutes, though port 22 takes only the owner’s address. Check the Linode firewall and fail2ban.' }),
     rule('eiok-linode-unit-down', 'Linode ssh/fail2ban/alloy not active', '1 - max by (name) (node_systemd_unit_state{host="linode",name=~"(ssh|fail2ban|alloy).service",state="active"})', { forM: 5, summary: '{{ $labels.name }} is not active on the Linode.' }),

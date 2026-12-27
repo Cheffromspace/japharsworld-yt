@@ -3,7 +3,9 @@
   "notice": "",
   "slots": {
     "retroworld-ps1": { "hidden": true },
-    "borneo-jungle-night": { "title": "Lakeside Campfire", "title_from": "stream" },
+    "borneo-jungle-night": { "title": "Campfire and Crickets in the Forest", "title_from": "stream", "channel": "Beautiful Relaxation" },
+    "tin-roof-rain": { "channel": "DJ Grossman" },
+    "milky-way": { "channel": "Meditation Relax Music" },
     "pink-noise-black": { "kind": "video" },
     "brown-noise-black": { "kind": "video" },
     "box-fan-black": { "kind": "video" },
@@ -16,6 +18,8 @@
     "roelf-cosmic": { "hidden": true, "kind": "unmanaged", "retired": "2026-10-29: 24/7 stream ended 2026-10-27, not restarted (owner, Channels clean-up)" },
     "gta-vice-city": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: flash fail 2026-11-02 (4 flashes a second, limit 3), hidden since; the stream is still live (owner, Channels clean-up)" },
     "jack-stardew": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: down since 2026-10-29, its last stream is gone and the channel has no other live stream (owner, Channels clean-up)" },
-    "jack-retro": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: down since 2026-10-29, its last stream is gone and the channel has no other live stream (owner, Channels clean-up)" }
+    "jack-retro": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: down since 2026-10-29, its last stream is gone and the channel has no other live stream (owner, Channels clean-up)" },
+    "spare-05": { "hidden": false, "title": "Blade Runner ambient radio", "channel": "Neonscapes", "category": "music" },
+    "life-at-the-poles": { "hidden": true, "kind": "unmanaged", "retired": "2026-12-27: down since 2026-11-12, the stream is private and no good real polar camera was found (owner)" }
   }
 }

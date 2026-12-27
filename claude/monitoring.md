@@ -234,7 +234,7 @@ sender's own env file; unset, that sender posts everything to its usual webhook 
   within 7 days are plain warnings on the usual channel: no ping, no triage (owner, #246).
 - The Channels monitor (`/etc/japharsworld-yt-monitor.env` on the Linode): nothing for now; a send marked critical would
   go there.
-- Severe-alert triage (`~/yt-infra-check/.env` on the Optiplex): every SEVERE post.
+- Severe-alert triage (`~/yt-infra-check/.env` on the Optiplex): every SEVERE post (retired 2026-12-27).
 - Hypercare (the same `.env`): the "Fix:" findings (owner tasks) and their recoveries.
 The weekly report and the search service's own alerts (`ALERT_WEBHOOK`) stay on the usual channel.
 
@@ -505,7 +505,7 @@ The critical rules (`tools/grafana.mjs`, 2026-10-26): `eiok-search-down`, `eiok-
 cache at `HOME_MAX_GB=12` put `/` at ~76 %), `eiok-domain-expiry-critical` (48 hours; the 7-day one is a warning
 since #246); the Channels outage warning is `eiok-channels-down`, a warning, since 2026-12-27 (the monitor's own from 2026-10-29 until then; `eiok-channels-mass-down` stays retired). With `GRAFANA_DISCORD_MENTION` in
 the repo's local `.env` the contact point pings the owner on these (firing only), and `DISCORD_MENTION_ID` in
-`~/yt-infra-check/.env` makes every "SEVERE:" triage post ping them; both IDs stay out of the repo. A rule raised to critical is triaged
+`~/yt-infra-check/.env` makes every "SEVERE:" triage post ping them; both IDs stay out of the repo. Until 2026-12-27, a rule raised to critical was triaged
 from its next firing. Test the path with `node /opt/japharsworld-yt-relay/infra-check/triage.mjs --synthetic
 security|down --dry-run` on the Optiplex: a made-up alert through the same run, nothing recorded, no GitHub writes,
 and the Discord text printed instead of posted.

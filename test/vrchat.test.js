@@ -395,3 +395,23 @@ test('a full pass reads the releases once, a second pass the same day once more,
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Owner, 2026-12-27: "The daily summaries are noise I never read them." The rest of the daily pass must go on.
+test('the daily report is off by default; its journal line, the weekly report and the once-a-day mark stay', async (t) => {
+  const kinds = async (extra) => {
+    const dir = mkdtempSync(join(tmpdir(), 'eiok-daily-'));
+    const lines = [];
+    const log = t.mock.method(console, 'log', (l) => { try { lines.push(JSON.parse(l)); } catch { lines.push({ event: 'text' }); } });
+    const net = t.mock.method(globalThis, 'fetch', async (url) => new Response(String(url).startsWith('https://hook') ? null : '{}', { status: String(url).startsWith('https://hook') ? 204 : 404 }));
+    try {
+      const c = settings({ METRICS_DB: join(dir, 'metrics.db'), METRICS_STATE: join(dir, 'state.json'), METRICS_SECRETS: join(dir, 'secrets'), MONITOR_DB: join(dir, 'none.db'), METRICS_RUN_AS: '', ALERT_WEBHOOK: 'https://hook.example/x', ...extra });
+      await run(c, { now: Date.parse('2026-12-28T12:00:00Z') }); // a Monday in Chicago
+      const db = openMetricsDb(c.db);
+      try { assert.equal(getMeta(db, 'report_daily'), '2026-12-28'); } finally { db.close(); }
+    } finally { log.mock.restore(); net.mock.restore(); rmSync(dir, { recursive: true, force: true }); }
+    assert.ok(lines.some((l) => l.event === 'test_world_daily'), 'the TEST world journal line');
+    return [...new Set(lines.filter((l) => l.event === 'alert').map((l) => l.kind.replace(/_\d+$/, '')))].sort();
+  };
+  assert.deepEqual(await kinds({}), ['weekly_summary']);
+  assert.deepEqual(await kinds({ METRICS_DAILY_REPORT: 'on' }), ['daily_summary', 'weekly_summary'], 'one setting turns it back on');
+});

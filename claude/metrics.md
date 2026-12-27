@@ -184,7 +184,9 @@ and a login happens only when it stops working. A failed login alerts Discord (a
 
 ## Reports
 
-- **Daily**, the first poll after midnight America/Chicago (`METRICS_REPORT_HOUR`, 0; the poller runs every ~15 min), to `ALERT_WEBHOOK` via `makeAlert`:
+- **Daily**, off since 2026-12-27 (owner: "The daily summaries are noise I never read them"); `METRICS_DAILY_REPORT=on` in
+  `/etc/japharsworld-yt-metrics.env` turns it back on. When on: the first poll after midnight America/Chicago
+  (`METRICS_REPORT_HOUR`, 0; the poller runs every ~15 min), to `ALERT_WEBHOOK` via `makeAlert`:
   yesterday's VRChat visits/favorites Δ and peak occupants, searches, plays, joins, source mix and failure rate,
   latency, play routes, captions, credits spent with the run-out forecast (at the plan period's average daily spend;
   the period starts on `TUNELIO_RENEWS_DAY`, 17 here), languages seen, releases that day, Channels slots down.
@@ -193,7 +195,8 @@ and a login happens only when it stops working. A failed login alerts Discord (a
   wallet, and a warning the day after when no refresh was seen.
 - **Weekly**, Mondays: the week to Sunday against the week before.
 - **TEST world** (stats and TEST uploads) stays out of Discord. It is still polled and stored (and on `/stats`); each
-  daily report also writes a `test_world_daily` line to the poller's journal (`journalctl -u japharsworld-yt-metrics`).
+  day's first pass also writes a `test_world_daily` line to the poller's journal (`journalctl -u japharsworld-yt-metrics`),
+  with the daily report on or off.
 - **Grafana Cloud** dashboard and alerts: claude/monitoring.md.
 - By hand: `sudo node /opt/japharsworld-yt/metrics/poll.js report [--day 2026-10-18] [--weekly] [--send]`.
 

@@ -25,6 +25,9 @@ export const settings = (e = env) => ({
   // The daily report goes out with the first poll after midnight: the day is over, so waiting only delays it
   // (owner, 2026-10-21: "I expect reports to be timely").
   reportHour: Number.parseInt(e.METRICS_REPORT_HOUR ?? '0', 10),
+  // The daily report in Discord, off unless METRICS_DAILY_REPORT=on (owner, 2026-12-27: "The daily summaries are noise I
+  // never read them"). The weekly one, the renewal reminders and the pass's other work don't depend on it.
+  dailyReport: e.METRICS_DAILY_REPORT === 'on',
   tunelioKey: e.TUNELIO_API_KEY ?? '',
   tunelioRenewsDay: Number.parseInt(e.TUNELIO_RENEWS_DAY ?? '1', 10) || 1,
   vrchat: {
@@ -267,8 +270,10 @@ export async function run(cfg = settings(), { now = Date.now() } = {}) {
     if (hour >= cfg.reportHour && getMeta(db, 'report_daily') !== today) {
       setMeta(db, 'report_daily', today); // before sending: never twice, even if the webhook is slow
       const yesterday = addDays(today, -1);
-      await send(cfg, 'daily_summary', dailyReport(db, { day: yesterday, tz: cfg.tz, monitorDb: cfg.monitorDb, now, renewDay: cfg.tunelioRenewsDay }))
-        .catch((err) => log({ event: 'report_failed', kind: 'daily', message: String(err.message) }));
+      if (cfg.dailyReport) {
+        await send(cfg, 'daily_summary', dailyReport(db, { day: yesterday, tz: cfg.tz, monitorDb: cfg.monitorDb, now, renewDay: cfg.tunelioRenewsDay }))
+          .catch((err) => log({ event: 'report_failed', kind: 'daily', message: String(err.message) }));
+      }
       log({ event: 'test_world_daily', ...testWorld(db, { day: yesterday, tz: cfg.tz, now, renewDay: cfg.tunelioRenewsDay }) });
       const weekdayName = new Intl.DateTimeFormat('en-US', { timeZone: cfg.tz, weekday: 'short' }).format(now);
       if (weekdayName === 'Mon' && getMeta(db, 'report_weekly') !== today) {

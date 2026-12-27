@@ -2,8 +2,8 @@
  "notice": "",
  "slots": {
   "borneo-jungle-night": {
-   "hidden": true,
-   "title": "Lonely Lakeside Campfire"
+   "channel": "Beautiful Relaxation",
+   "title": "Crackling Campfire & Soothing Crickets in the Forest"
   },
   "fan-noise-black": {
    "hidden": true
@@ -33,7 +33,7 @@
    "hidden": false
   },
   "milky-way": {
-   "hidden": true
+   "channel": "Meditation Relax Music"
   },
   "retroworld-ps1": {
    "hidden": true
@@ -41,8 +41,29 @@
   "roelf-cosmic": {
    "hidden": true
   },
+  "spare-01": {
+   "category": "sounds",
+   "channel": "Naturaleza Viva",
+   "hidden": false,
+   "title": "Ocean waves at night"
+  },
+  "spare-03": {
+   "channel": "Cozy Bee Ambience",
+   "hidden": false,
+   "title": "Minecraft ambience"
+  },
+  "spare-04": {
+   "channel": "Unicorn Melody",
+   "hidden": false,
+   "title": "Relaxing sleep music"
+  },
+  "spare-05": {
+   "channel": "Neonscapes",
+   "hidden": false,
+   "title": "Blade Runner ambient radio"
+  },
   "tin-roof-rain": {
-   "hidden": true
+   "channel": "DJ Grossman"
   }
  }
 }

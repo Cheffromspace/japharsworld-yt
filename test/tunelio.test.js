@@ -272,6 +272,15 @@ test('alerts are throttled per kind', () => {
   assert.deepEqual(sent, ['one', 'three', 'four']);
 });
 
+// Owner, 2026-12-27: "if we can don't unfurl the links". 4 is Discord's SUPPRESS_EMBEDS.
+test('alerts: a link in a Discord post never unfolds into a preview', () => {
+  const sent = [];
+  const alert = makeAlert({ webhook: 'https://example/hook', fetcher: async (u, o) => sent.push(JSON.parse(o.body)) });
+  alert('a', 'see https://example.com/x');
+  alert.resolve('a', 'ok https://example.com/x');
+  assert.deepEqual(sent.map((b) => b.flags), [4, 4]);
+});
+
 test('an alert is resolved once, only after it fired; the next failure alerts at once', () => {
   const sent = [];
   const alert = makeAlert({ webhook: 'https://example/hook', fetcher: async (u, o) => sent.push(JSON.parse(o.body).content), now: () => 0 });

@@ -1441,7 +1441,7 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over 1125 Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at 1500 an hour, new HD videos stop until spending slows.",
+   "summary": "Over 1125 Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at 1500 an hour, new paid video builds stop until spending slows.",
    "look": "`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`"
   },
   "labels": {

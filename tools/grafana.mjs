@@ -719,7 +719,7 @@ export function alertRules(dsUid, { critical = false, security = false } = {}) {
     // (prod 2026-10-31). An env override of either on the server doesn't move this rule: rebuild with the same numbers.
     ...(() => {
       const at = Math.round(HOUR_CREDITS * HOME_FIRST_PERCENT / 100);
-      return [rule('eiok-spend-rate', `Tunelio spend over ${at} credits an hour`, `sum(increase(eiok_events_total{metric="credits"}[1h])) > ${at}`, { forM: 0, summary: `Over ${at} Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at ${HOUR_CREDITS} an hour, new HD videos stop until spending slows.`, look: '`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`' })];
+      return [rule('eiok-spend-rate', `Tunelio spend over ${at} credits an hour`, `sum(increase(eiok_events_total{metric="credits"}[1h])) > ${at}`, { forM: 0, summary: `Over ${at} Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at ${HOUR_CREDITS} an hour, new paid video builds stop until spending slows.`, look: '`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`' })];
     })(),
     // The last 3 days' spend per day times the days left, minus the credits left. Days from the poller, which reads
     // TUNELIO_RENEWS_DAY (metrics/poll.js renewalPass): until 2026-10-31 this counted days to the 1st while prod renews on

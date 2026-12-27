@@ -20,6 +20,9 @@
     "jack-stardew": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: down since 2026-10-29, its last stream is gone and the channel has no other live stream (owner, Channels clean-up)" },
     "jack-retro": { "hidden": true, "kind": "unmanaged", "retired": "2026-11-15: down since 2026-10-29, its last stream is gone and the channel has no other live stream (owner, Channels clean-up)" },
     "spare-05": { "hidden": false, "title": "Blade Runner ambient radio", "channel": "Neonscapes", "category": "music" },
+    "spare-01": { "hidden": false, "title": "Ocean waves at night", "channel": "Naturaleza Viva", "category": "sounds" },
+    "spare-03": { "hidden": false, "title": "Minecraft ambience", "channel": "Cozy Bee Ambience", "category": "music" },
+    "spare-04": { "hidden": false, "title": "Relaxing sleep music", "channel": "Unicorn Melody", "category": "music" },
     "life-at-the-poles": { "hidden": true, "kind": "unmanaged", "retired": "2026-12-27: down since 2026-11-12, the stream is private and no good real polar camera was found (owner)" }
   }
 }

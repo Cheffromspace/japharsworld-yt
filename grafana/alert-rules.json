@@ -9,7 +9,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No metrics from the Linode for 10 minutes: the server, Alloy or the exporter is down."
+   "summary": "The Linode has sent no metrics for 10 minutes. If the server is down, visitors have no search, captions or videos; if only its reporting broke, most other alerts are blind.",
+   "look": "the server itself, then Alloy and japharsworld-yt-exporter on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -63,7 +64,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No metrics from the Optiplex for 15 minutes: searches fall back and flash checks wait."
+   "summary": "The Optiplex has sent no metrics for 15 minutes. While it is off, searches and plays lean on the Linode and Tunelio (credits), and Channels flash checks wait.",
+   "look": "the machine itself, then Alloy on the Optiplex"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -117,7 +119,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The search service has not answered /healthz on the Linode for 5 minutes."
+   "summary": "The search service on the Linode has not answered for 5 minutes. Visitors can't search, get captions or start videos until it is back.",
+   "look": "`systemctl status japharsworld-yt` and `journalctl -u japharsworld-yt` on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -171,7 +174,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "https://yt.japharsworld.com/healthz failed from outside for 10 minutes (Caddy, TLS or DNS)."
+   "summary": "yt.japharsworld.com has not answered from outside for 10 minutes (web server, certificate or DNS). Visitors can't search, get captions or start videos.",
+   "look": "https://yt.japharsworld.com/healthz from outside; `journalctl -u caddy` on the Linode; DNS"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -225,7 +229,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "https://eiok.cc/healthz failed from outside for 10 minutes (Caddy, TLS or DNS): Quest search in the world is down."
+   "summary": "eiok.cc has not answered from outside for 10 minutes (web server, certificate or DNS). Quest visitors can't search in the world.",
+   "look": "https://eiok.cc/healthz from outside; `journalctl -u caddy` on the Linode; DNS"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -279,7 +284,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "A public certificate has under 14 days left ({{ $labels.job }}); Caddy should have renewed it at 30. Check `journalctl -u caddy` on the Linode."
+   "summary": "The certificate for {{ if match \"short\" $labels.job }}eiok.cc{{ else }}yt.japharsworld.com{{ end }} runs out in under 14 days and did not renew itself. When it does, visitors lose what that address serves.",
+   "look": "`journalctl -u caddy` on the Linode (Caddy renews 30 days ahead)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -333,7 +339,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "{{ $labels.source }} expires within 30 days. The world bakes it: renew it at the registrar (Cloudflare for eiok.cc)."
+   "summary": "{{ reReplaceAll \"^domain:\" \"\" $labels.source }} expires within 30 days. The public world depends on it and breaks if it lapses: renew it at the registrar.",
+   "look": "the registrar (Cloudflare for eiok.cc)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -387,7 +394,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "URGENT: {{ $labels.source }} expires within 7 days. When it lapses, the public world breaks until it is renewed."
+   "summary": "URGENT: {{ reReplaceAll \"^domain:\" \"\" $labels.source }} expires within 7 days. When it lapses, the public world breaks until it is renewed: renew it at the registrar.",
+   "look": "the registrar (Cloudflare for eiok.cc)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -441,7 +449,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "CRITICAL: {{ $labels.source }} expires within 48 hours. Renew it at the registrar now (Cloudflare for eiok.cc): when it lapses, the public world breaks."
+   "summary": "CRITICAL: {{ reReplaceAll \"^domain:\" \"\" $labels.source }} expires within 48 hours. When it lapses, the public world breaks: renew it at the registrar now (Cloudflare for eiok.cc).",
+   "look": "the registrar (Cloudflare for eiok.cc)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -495,7 +504,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No good RDAP answer for a domain in 3 days (or never): the expiry alerts are blind. See `journalctl -u japharsworld-yt-metrics | grep domain_` on the Linode."
+   "summary": "We have not been able to read a domain's expiry date for 3 days. If a domain is about to lapse, no alert will say so, and the public world breaks when one does.",
+   "look": "`journalctl -u japharsworld-yt-metrics | grep domain_` on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -549,7 +559,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The home relay worker is online, but over half of the last 30 minutes’ searches (3 or more) were served by the Linode or the Data API: YouTube may be refusing the home IP (see YouTube refusals)."
+   "summary": "The home relay is online, but over half of the last 30 minutes' searches went elsewhere. YouTube may be refusing the home address; the fallbacks are blocked more often, so searches can start failing.",
+   "look": "the YouTube refusals panel"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -603,7 +614,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over the last 6 hours Tunelio (credits, segment timing) answered more caption fetches than the free sources (home relay, yt-dlp): YouTube may be refusing caption requests (see YouTube refusals)."
+   "summary": "Over the last 6 hours more captions came from Tunelio than from the free sources. That costs credits and gives rougher caption timing; YouTube may be refusing our caption requests.",
+   "look": "the YouTube refusals panel"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -657,7 +669,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over the last 6 hours, 5 or more videos looked up had no caption tracks and none had any: caption lookups may be failing silently. See `node tools/ops.mjs events --event captions_via,captions_source_failed` and the Captions panel."
+   "summary": "Not one video looked up in the last 6 hours had captions (5 or more tried). Caption lookups are probably broken without an error, so visitors see \"no captions\" on everything.",
+   "look": "`node tools/ops.mjs events --event captions_via,captions_source_failed` and the Captions panel"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -711,7 +724,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Captions are failing: {{ printf \"%.0f\" $values.A.Value }} different videos got no captions when visitors asked, in the last 6 hours (each video counted once, however often it was asked for). One video YouTube can't serve does not fire this. Look: `node tools/ops.mjs events --event captions_source_failed,captions_via`, the Captions panel, and whether the home worker restarted (eiok-unit-restarted)."
+   "summary": "Captions failed for {{ printf \"%.0f\" $values.A.Value }} different videos in the last 6 hours. Visitors who turned captions on for them got none.",
+   "look": "`node tools/ops.mjs events --event captions_source_failed,captions_via`, the Captions panel, and whether the home worker restarted (eiok-unit-restarted)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -765,7 +779,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Optiplex flash-check worker met 3 or more YouTube refusals (bot wall, rate limit, PO token or 403) in 30 minutes: the home IP may be flagged, which hits the relay worker too. Check `journalctl -u japharsworld-yt-slotworker` on the Optiplex."
+   "summary": "YouTube refused the Optiplex's Channels flash checks 3 or more times in 30 minutes. The home address may be flagged, which would also hit searches, captions and home plays.",
+   "look": "`journalctl -u japharsworld-yt-slotworker` on the Optiplex"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -819,7 +834,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "A new/candidate/manual resolution or flash job has waited over 2 hours, or the daily batch over 5 hours; the Optiplex worker runs every 20 minutes, 6 jobs a run."
+   "summary": "Channels flash checks have waited for hours (2 for a new stream, 5 for the daily round). Replacement streams stay hidden from visitors until they are checked; the Optiplex worker may be stuck.",
+   "look": "`journalctl -u japharsworld-yt-slotworker` on the Optiplex (it runs every 20 minutes, 6 jobs a run)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -873,7 +889,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The home relay has used 75 % of HOME_DAILY_MB today. At the cap (reset at midnight Chicago), long videos go to Tunelio (credits; long HLS builds can fail on Quest) or youtube.com. `node tools/ops.mjs state` shows both caps."
+   "summary": "The home relay has used 75 % of today's data limit. If it runs out before midnight Chicago, long videos cost Tunelio credits or drop to YouTube, and some fail on Quest.",
+   "look": "`node tools/ops.mjs state` shows both caps (HOME_DAILY_MB)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -927,7 +944,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The home relay has used 90 % of HOME_DAILY_BUILDS today. At the cap (reset at midnight Chicago), long videos go to Tunelio (credits; long HLS builds can fail on Quest) or youtube.com. `node tools/ops.mjs state` shows both caps."
+   "summary": "The home relay has used 90 % of today's video limit. When it runs out, until midnight Chicago long videos cost Tunelio credits or drop to YouTube, and some fail on Quest.",
+   "look": "`node tools/ops.mjs state` shows both caps (HOME_DAILY_BUILDS)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -981,7 +999,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No media worker (the Optiplex relay) connected for 15 minutes: home relay plays fall back to Tunelio or youtube.com."
+   "summary": "The home relay on the Optiplex has been disconnected for 15 minutes. Its plays go to Tunelio (credits) or to YouTube at 360p instead.",
+   "look": "`journalctl -u japharsworld-yt-relay` on the Optiplex"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1035,7 +1054,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Tunelio builds are failing: {{ printf \"%.0f\" $values.A.Value }} different videos' builds failed or timed out in the last hour, and no Tunelio build succeeded in that hour. One video Tunelio refuses does not fire this. Look: `node tools/ops.mjs events --event build_failed,tunelio_error,tunelio_link` and the failed builds on the dashboard."
+   "summary": "Tunelio failed on {{ printf \"%.0f\" $values.A.Value }} different videos in the last hour and prepared none. Visitors whose video needs it wait, then get YouTube at 360p or nothing.",
+   "look": "`node tools/ops.mjs events --event build_failed,tunelio_error,tunelio_link` and the failed builds on the dashboard"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1089,7 +1109,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The home relay is failing: {{ printf \"%.0f\" $values.A.Value }} different videos failed at home in the last hour and none got ready. One video that fails at home does not fire this. Look: `node tools/ops.mjs events --event home_failed,home_ready`, then `journalctl -u japharsworld-yt-relay -n 80` on the Optiplex."
+   "summary": "The home relay failed on {{ printf \"%.0f\" $values.A.Value }} different videos in the last hour and got none ready. Those plays fall back to Tunelio (credits) or YouTube at 360p.",
+   "look": "`node tools/ops.mjs events --event home_failed,home_ready`, then `journalctl -u japharsworld-yt-relay -n 80` on the Optiplex"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1143,7 +1164,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "{{ printf \"%.0f\" $values.A.Value }} Channels plays were refused in the last hour: slots the list hides (stale lists, our own checks). Look: `node tools/ops.mjs events --event channel_refused`."
+   "summary": "{{ printf \"%.0f\" $values.A.Value }} Channels plays were refused in the last hour because the channel is hidden. Someone probably has an old list open and is picking channels that won't play.",
+   "look": "`node tools/ops.mjs events --event channel_refused`"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1188,6 +1210,63 @@
   ]
  },
  {
+  "uid": "eiok-channels-down",
+  "title": "5 or more Channels down",
+  "folderUID": "everything-is-ok",
+  "ruleGroup": "everything-is-ok",
+  "condition": "C",
+  "for": "30m",
+  "noDataState": "OK",
+  "execErrState": "Error",
+  "keep_firing_for": "24h",
+  "annotations": {
+   "summary": "{{ printf \"%.0f\" $values.A.Value }} Channels are hidden because their stream ended or failed the flash check. Visitors have that many fewer to pick from until replacements are found.",
+   "look": "`slotmon report` on the Linode"
+  },
+  "labels": {
+   "project": "everything-is-ok",
+   "severity": "warning"
+  },
+  "notification_settings": {
+   "receiver": "Everything is OK Discord",
+   "repeat_interval": "24h"
+  },
+  "data": [
+   {
+    "refId": "A",
+    "relativeTimeRange": {
+     "from": 900,
+     "to": 0
+    },
+    "datasourceUid": "${ds}",
+    "model": {
+     "refId": "A",
+     "expr": "sum(eiok_slot_hidden{env!=\"staging\"} * on(slot) (1 - eiok_slot_spare{env!=\"staging\"}))",
+     "instant": true
+    }
+   },
+   {
+    "refId": "C",
+    "datasourceUid": "__expr__",
+    "model": {
+     "refId": "C",
+     "type": "threshold",
+     "expression": "A",
+     "conditions": [
+      {
+       "evaluator": {
+        "type": "gt",
+        "params": [
+         4
+        ]
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
   "uid": "eiok-channels-unreadable",
   "title": "Channels status unreadable",
   "folderUID": "everything-is-ok",
@@ -1197,7 +1276,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The search service can't read the Channels monitor's status: {{ printf \"%.0f\" $values.A.Value }} Quest Channels plays were refused for it in the last hour, and every one will be until it is fixed. Look: `node tools/ops.mjs events --event channel_refused` (why status_unreadable or status_missing), then the monitor database on the Linode."
+   "summary": "The search service can't read which Channels are safe to show, so no Channel plays on Quest until it is fixed ({{ printf \"%.0f\" $values.A.Value }} plays refused in the last hour).",
+   "look": "`node tools/ops.mjs events --event channel_refused` (why status_unreadable or status_missing), then the monitor database on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1251,7 +1331,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "{{ printf \"%.0f\" $values.A.Value }} {{ $labels.key }} requests were answered 5xx in the last 15 minutes: a fault in the search service (a route that threw), not a refusal it gives on purpose. Look: `node tools/ops.mjs events --event error` for the route and the error."
+   "summary": "The search service broke on {{ printf \"%.0f\" $values.A.Value }} requests ({{ $labels.key }}) in the last 15 minutes. It is a fault in our code, and the visitors who asked got an error.",
+   "look": "`node tools/ops.mjs events --event error` for the route and the error"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1305,7 +1386,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "{{ $labels.name }} on {{ $labels.host }} stopped on its own and systemd started it again, in the 15 minutes before this alert ({{ printf \"%.0f\" $values.A.Value }} time(s)). Plays and caption jobs it was holding were dropped. Look: `journalctl -u {{ $labels.name }} -n 80` on that host for why it stopped (out of memory, a crash)."
+   "summary": "{{ $labels.name }} on {{ $labels.host }} crashed and was started again. Videos and captions it was handling were dropped, and it can crash again until the cause is found.",
+   "look": "`journalctl -u {{ $labels.name }} -n 80` on that host for why it stopped (out of memory, a crash)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1359,7 +1441,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over 1125 Tunelio credits were spent in the last hour (75 % of the 1500 hour budget): new plays now go home first while home has room, and at 1500 the service stops new paid builds and alerts Discord. Check builds and routes (`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`)."
+   "summary": "Over 1125 Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at 1500 an hour, new HD videos stop until spending slows.",
+   "look": "`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1413,7 +1496,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "At the last 3 days’ spend, the Tunelio credits run out before the plan renews (TUNELIO_RENEWS_DAY). The pacer moves plays home while home has room; at 0 they go to youtube.com at 360p."
+   "summary": "At the last 3 days' pace, the Tunelio credits run out before the plan renews. After that, plays the home relay can't take drop to YouTube at 360p.",
+   "look": "the credits panels; TUNELIO_RENEWS_DAY sets the renewal day"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1467,7 +1551,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "A value that the build cap, service memory, credit pace, captions, crash-restart or server-errors alert needs has been missing for 30 minutes, so that alert is blind. Expected while the search service is down, and for a restart counter while its host is off. Otherwise check japharsworld-yt-exporter (STATS_TOKEN, cgroup) and the metrics poller on the Linode, or, for the restart counters, Alloy on the Linode or the Optiplex (`systemctl status alloy`, `journalctl -u alloy`)."
+   "summary": "Some numbers other alerts depend on have been missing for 30 minutes, so trouble with crashes, server errors, captions, memory or credits could go unreported. Expected while a server is off.",
+   "look": "japharsworld-yt-exporter (STATS_TOKEN, cgroup) and the metrics poller on the Linode; for the restart counters, Alloy on both hosts (`systemctl status alloy`, `journalctl -u alloy`)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1521,7 +1606,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No metrics poller pass has reached its Tunelio plan step for over an hour (it runs every 15 minutes): the poller is stopped, stuck or failing early, so world numbers, Tunelio credits and what follows in the pass are stale. A failure later in the pass does not fire this. See `journalctl -u japharsworld-yt-metrics` on the Linode."
+   "summary": "The metrics poller on the Linode has not finished its work for over an hour. World numbers and the Tunelio balance are out of date, so the credit warning can't be trusted.",
+   "look": "`journalctl -u japharsworld-yt-metrics` on the Linode; a failure late in the pass does not fire this"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1575,7 +1661,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Linode’s CPU has been over 80 % busy for 15 minutes; plays and searches slow down first. No event-loop metric exists. Check `top` there and the Hosts row."
+   "summary": "The Linode's processor has been over 80 % busy for 15 minutes. Searches and video starts get slow for visitors first.",
+   "look": "`top` on the Linode and the Hosts row"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1629,7 +1716,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The search service’s anon + swap has been over 80 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart."
+   "summary": "The search service has used over 80 % of its memory limit for 15 minutes. It gets slow, and if it runs out it restarts and drops the videos it is handling.",
+   "look": "the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1683,7 +1771,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Two or more searches in 15 minutes got 502 youtube_failed: the home relay, the Linode and the Data API all failed. See `node tools/ops.mjs state` and the YouTube refusals panel."
+   "summary": "At least two searches failed in the last 15 minutes: the home relay, the Linode and YouTube's own API all failed. Those visitors got an error instead of results.",
+   "look": "`node tools/ops.mjs state` and the YouTube refusals panel"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1737,7 +1826,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Optiplex has sent over 100 GB today (home relay uploads and everything else on the box). No ISP cap (owner, 10-27): this is unusual volume, not a limit."
+   "summary": "The Optiplex has sent over 100 GB today, far more than usual. There is no data cap at home, so it costs nothing, but something may be sending in a loop.",
+   "look": "the transfer panels, then the home relay's builds"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1791,7 +1881,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Optiplex has sent over 2,000 GB this month. No ISP cap (owner, 10-27): this is unusual volume, not a limit."
+   "summary": "The Optiplex has sent over 2,000 GB this month, far more than usual. There is no data cap at home, so it costs nothing, but something may be sending in a loop.",
+   "look": "the transfer panels"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1845,7 +1936,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Linode has sent over 700 GB this month, of its 1 TB transfer (overage about $5 per TB)."
+   "summary": "The Linode has sent over 700 GB of its 1 TB for this month. Past 1 TB it costs about $5 per extra TB.",
+   "look": "the transfer panels"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1899,7 +1991,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Linode’s / is over 80 % full (a full home cache at HOME_MAX_GB=12 is ~76 %, so something else grew). Check `du -sh /var/lib/japharsworld-yt/*` (home sessions, SQLite) and the journal."
+   "summary": "The Linode's main disk is over 80 % full. If it fills up, the service can't save data and visitors' plays and searches start to fail.",
+   "look": "`du -sh /var/lib/japharsworld-yt/*` and the journal"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -1953,7 +2046,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Linode’s / is over 88 % full (a full home cache at HOME_MAX_GB=12 is ~76 %): free space before SQLite writes and home uploads fail. Check `du -sh /var/lib/japharsworld-yt/*` and lower HOME_MAX_GB if the home files grew."
+   "summary": "The Linode's main disk is over 88 % full. Free space now: once it is full, the service can't save data and visitors' plays and searches fail.",
+   "look": "`du -sh /var/lib/japharsworld-yt/*` and the journal"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2007,7 +2101,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "The Linode’s home volume (/var/lib/japharsworld-yt/home, 100 GB) is over 92 % full: long plays are being refused at home (home_no_room) or stopped. Check `df -h /var/lib/japharsworld-yt/home` and the home sessions (`node tools/ops.mjs state`); lower HOME_MAX_GB or grow the volume."
+   "summary": "The Linode's disk for home relay videos is over 92 % full. Long videos are being turned away there and cost Tunelio credits or drop to YouTube at 360p.",
+   "look": "`df -h /var/lib/japharsworld-yt/home`, the home sessions (`node tools/ops.mjs state`); lower HOME_MAX_GB or grow the volume"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2061,14 +2156,15 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "SECURITY: an SSH login on the Linode from an address not in SSH_KNOWN_SOURCES. Check `journalctl -t sshd -t sshd-session` there now."
+   "summary": "SECURITY: someone logged in to the Linode over SSH from an address we don't know. If it wasn't you, they have control of the server: check now.",
+   "look": "`journalctl -t sshd -t sshd-session` on the Linode; known addresses are SSH_KNOWN_SOURCES"
   },
   "labels": {
    "project": "everything-is-ok",
    "severity": "critical"
   },
   "notification_settings": {
-   "receiver": "Everything is OK Discord critical"
+   "receiver": "Everything is OK Discord security"
   },
   "data": [
    {
@@ -2115,14 +2211,15 @@
   "noDataState": "OK",
   "execErrState": "KeepLast",
   "annotations": {
-   "summary": "SECURITY: {{ $labels.item }} changed on the Linode (an authorized_keys file, the sshd auth settings or the ufw rules). Fine if it was planned; otherwise check it now."
+   "summary": "SECURITY: {{ $labels.item }} changed on the Linode (login keys, SSH settings or firewall rules). Fine if you planned it; if not, someone may be opening a way in: check now.",
+   "look": "keys_* is an authorized_keys file, sshd_auth the sshd auth settings, ufw the firewall rules"
   },
   "labels": {
    "project": "everything-is-ok",
    "severity": "critical"
   },
   "notification_settings": {
-   "receiver": "Everything is OK Discord critical"
+   "receiver": "Everything is OK Discord security"
   },
   "data": [
    {
@@ -2169,14 +2266,15 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "SECURITY: sshd -T on the Linode allows password or keyboard-interactive login, or root by password."
+   "summary": "SECURITY: the Linode accepts SSH logins with a password again. Anyone who can reach it could guess their way in; only keys should work.",
+   "look": "`sshd -T` on the Linode (password, keyboard-interactive, root by password)"
   },
   "labels": {
    "project": "everything-is-ok",
    "severity": "critical"
   },
   "notification_settings": {
-   "receiver": "Everything is OK Discord critical"
+   "receiver": "Everything is OK Discord security"
   },
   "data": [
    {
@@ -2223,7 +2321,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over 20 failed SSH attempts on the Linode in 10 minutes, though port 22 takes only the owner’s address. Check the Linode firewall and fail2ban."
+   "summary": "Over 20 failed SSH logins on the Linode in 10 minutes, though the firewall should let only your address try. The firewall may be open, or one of our own machines has a wrong key.",
+   "look": "the Linode firewall and fail2ban"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2277,7 +2376,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "{{ $labels.name }} is not active on the Linode."
+   "summary": "{{ $labels.name }} has stopped on the Linode. We need ssh to get in, fail2ban to block login attacks and alloy for the metrics behind these alerts.",
+   "look": "`systemctl status {{ $labels.name }}` on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2331,7 +2431,8 @@
   "noDataState": "Alerting",
   "execErrState": "Error",
   "annotations": {
-   "summary": "metrics/security.js has not written its counters for 10 minutes (japharsworld-yt-security.timer on the Linode), so the security alerts are blind."
+   "summary": "The Linode's security check has not run for 10 minutes. Until it does, an unknown login or a changed key would raise no alert.",
+   "look": "metrics/security.js, japharsworld-yt-security.timer on the Linode"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2385,7 +2486,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "A tester reported \"{{ $labels.kind }}\" from the world in the last 15 minutes. The play behind it: `node tools/ops.mjs events --event video_report`."
+   "summary": "A tester pressed \"{{ $labels.kind }}\" in the world in the last 15 minutes: something was wrong with the video they were watching.",
+   "look": "`node tools/ops.mjs events --event video_report` has the play behind it"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2439,7 +2541,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "In the last 6 hours the speed probe could not resume a cut Tunelio link at the byte reached, or could not open one at all (three tries): a reset would then be a visible freeze for players, and a failed open can mean Tunelio stopped honouring Range. The cause can be the Linode's own network, because any fetch error counts, not only an answer from Tunelio. The details: `node tools/ops.mjs events --event tunelio_drop_open,tunelio_drop_cut,tunelio_drop_reopen,tunelio_drop`."
+   "summary": "A test video from Tunelio could not be opened, or not picked up again after a cut, in the last 6 hours. For visitors that is a frozen video. The Linode's own network can also cause it.",
+   "look": "`node tools/ops.mjs events --event tunelio_drop_open,tunelio_drop_cut,tunelio_drop_reopen,tunelio_drop`"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2493,7 +2596,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Over 30 % of visitors' plays failed in the last 3 hours. By class and plan: the \"What visitors saw\" row, or eiok_play_outcome_total."
+   "summary": "Over 30 % of visitors' video plays failed in the last 3 hours (at least 3 of them). People in the world are picking videos that don't start.",
+   "look": "the \"What visitors saw\" row, by class and plan"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2512,7 +2616,7 @@
     "datasourceUid": "${ds}",
     "model": {
      "refId": "A",
-     "expr": "(sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\",outcome=~\"e.*|timeout|after\"}[3h])) / sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\"}[3h])) - 0.3) and sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\"}[3h])) >= 5",
+     "expr": "(sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\",outcome=~\"e.*|timeout|after\"}[3h])) / sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\"}[3h])) - 0.3) and sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\"}[3h])) >= 5 and sum(increase(eiok_play_outcome_total{env!=\"staging\",who=\"visitor\",outcome=~\"e.*|timeout|after\"}[3h])) >= 3",
      "instant": true
     }
    },
@@ -2547,7 +2651,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "No day has reached the S3 backup for over 30 hours (it runs at 01:30 Chicago and catches up to 3 missed days). See `journalctl -u japharsworld-yt-backup` on the Linode."
+   "summary": "The daily backup has not worked for over 30 hours. If the Linode were lost now, the usage history since the last good backup would be gone.",
+   "look": "`journalctl -u japharsworld-yt-backup` on the Linode (01:30 Chicago, catches up 3 missed days)"
   },
   "labels": {
    "project": "everything-is-ok",
@@ -2601,7 +2706,8 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Under 10 % free on / of {{ $labels.host }}."
+   "summary": "The main disk on {{ $labels.host }} is over 90 % full. When it is full, the services on it can't save data and start to fail.",
+   "look": "`df -h` and `du` on that host"
   },
   "labels": {
    "project": "everything-is-ok",

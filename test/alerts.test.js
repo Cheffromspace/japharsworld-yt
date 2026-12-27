@@ -105,7 +105,7 @@ test('eiok-unit-restarted (#967): the home worker\'s crash of 2026-11-21 fires, 
   assert.deepEqual(fires('eiok-unit-restarted', day, '16:30'), [], 'and it clears after 15 minutes');
   assert.equal(rules['eiok-unit-restarted'].labels.severity, 'critical');
   assert.equal(rules['eiok-unit-restarted'].for, '0m');
-  assert.match(rules['eiok-unit-restarted'].annotations.summary, /\{\{ \$labels\.name \}\} on \{\{ \$labels\.host \}\} stopped on its own and systemd started it again, in the 15 minutes before this alert/);
+  assert.match(rules['eiok-unit-restarted'].annotations.summary, /\{\{ \$labels\.name \}\} on \{\{ \$labels\.host \}\} crashed and was started again/);
 });
 
 test('eiok-unit-restarted (#967): the search service crashing fires too; other units, staging and an unchanged count do not', () => {
@@ -147,15 +147,11 @@ test('hard alarms (#967): search service down, public address down, no home work
   assert.equal(rules['eiok-home-worker'].for, '15m');
 });
 
-test('every rule of #967 explains itself: what it counted, what does not fire it, where to look', () => {
-  for (const uid of ['eiok-captions-failing', 'eiok-builds-failing', 'eiok-home-failing']) {
-    const s = rules[uid].annotations.summary;
-    assert.match(s, /\{\{ printf "%\.0f" \$values\.A\.Value \}\} different (videos|half-hours)/, `${uid}: the number counted, whole`);
-    assert.match(s, /One (video|room) .* does not fire this/, `${uid}: what does not fire it`);
-    assert.match(s, /Look: `node tools\/ops\.mjs events --event /, `${uid}: where to look`);
-  }
-  for (const uid of ['eiok-server-errors', 'eiok-channels-unreadable', 'eiok-channels-refused']) {
-    assert.match(rules[uid].annotations.summary, /\{\{ printf "%\.0f" \$values\.A\.Value \}\}.*Look: `node tools\/ops\.mjs events --event /, uid);
+// Where to look moved out of the Discord text into the look annotation (owner, 2026-12-27: "much more compact").
+test('every rule of #967 explains itself: what it counted in the summary, where to look beside it', () => {
+  for (const uid of ['eiok-captions-failing', 'eiok-builds-failing', 'eiok-home-failing', 'eiok-server-errors', 'eiok-channels-unreadable', 'eiok-channels-refused']) {
+    assert.match(rules[uid].annotations.summary, /\{\{ printf "%\.0f" \$values\.A\.Value \}\} /, uid + ': the number counted, whole');
+    assert.match(rules[uid].annotations.look, /^`node tools\/ops\.mjs events --event /, uid + ': where to look');
   }
   // The verifier's L1: increase() extrapolates, so a count is shown whole (the texts themselves are pinned below).
   assert.doesNotMatch(JSON.stringify(alertRules('ds')), /humanize \$values/);
@@ -212,14 +208,14 @@ test('Alloy configs (#967): restart counters on every host; the Optiplex collect
 
 // The owner reads these on a phone (#967 brief, item 4): every summary of the rules that replaced hypercare, word for word.
 const SUMMARIES = {
-  "eiok-captions-failing": "Captions are failing: {{ printf \"%.0f\" $values.A.Value }} different videos got no captions when visitors asked, in the last 6 hours (each video counted once, however often it was asked for). One video YouTube can't serve does not fire this. Look: `node tools/ops.mjs events --event captions_source_failed,captions_via`, the Captions panel, and whether the home worker restarted (eiok-unit-restarted).",
-  "eiok-builds-failing": "Tunelio builds are failing: {{ printf \"%.0f\" $values.A.Value }} different videos' builds failed or timed out in the last hour, and no Tunelio build succeeded in that hour. One video Tunelio refuses does not fire this. Look: `node tools/ops.mjs events --event build_failed,tunelio_error,tunelio_link` and the failed builds on the dashboard.",
-  "eiok-home-failing": "The home relay is failing: {{ printf \"%.0f\" $values.A.Value }} different videos failed at home in the last hour and none got ready. One video that fails at home does not fire this. Look: `node tools/ops.mjs events --event home_failed,home_ready`, then `journalctl -u japharsworld-yt-relay -n 80` on the Optiplex.",
-  "eiok-channels-refused": "{{ printf \"%.0f\" $values.A.Value }} Channels plays were refused in the last hour: slots the list hides (stale lists, our own checks). Look: `node tools/ops.mjs events --event channel_refused`.",
-  "eiok-channels-unreadable": "The search service can't read the Channels monitor's status: {{ printf \"%.0f\" $values.A.Value }} Quest Channels plays were refused for it in the last hour, and every one will be until it is fixed. Look: `node tools/ops.mjs events --event channel_refused` (why status_unreadable or status_missing), then the monitor database on the Linode.",
-  "eiok-server-errors": "{{ printf \"%.0f\" $values.A.Value }} {{ $labels.key }} requests were answered 5xx in the last 15 minutes: a fault in the search service (a route that threw), not a refusal it gives on purpose. Look: `node tools/ops.mjs events --event error` for the route and the error.",
-  "eiok-unit-restarted": "{{ $labels.name }} on {{ $labels.host }} stopped on its own and systemd started it again, in the 15 minutes before this alert ({{ printf \"%.0f\" $values.A.Value }} time(s)). Plays and caption jobs it was holding were dropped. Look: `journalctl -u {{ $labels.name }} -n 80` on that host for why it stopped (out of memory, a crash).",
-  "eiok-alert-inputs-missing": "A value that the build cap, service memory, credit pace, captions, crash-restart or server-errors alert needs has been missing for 30 minutes, so that alert is blind. Expected while the search service is down, and for a restart counter while its host is off. Otherwise check japharsworld-yt-exporter (STATS_TOKEN, cgroup) and the metrics poller on the Linode, or, for the restart counters, Alloy on the Linode or the Optiplex (`systemctl status alloy`, `journalctl -u alloy`).",
+  "eiok-captions-failing": "Captions failed for {{ printf \"%.0f\" $values.A.Value }} different videos in the last 6 hours. Visitors who turned captions on for them got none.",
+  "eiok-builds-failing": "Tunelio failed on {{ printf \"%.0f\" $values.A.Value }} different videos in the last hour and prepared none. Visitors whose video needs it wait, then get YouTube at 360p or nothing.",
+  "eiok-home-failing": "The home relay failed on {{ printf \"%.0f\" $values.A.Value }} different videos in the last hour and got none ready. Those plays fall back to Tunelio (credits) or YouTube at 360p.",
+  "eiok-channels-refused": "{{ printf \"%.0f\" $values.A.Value }} Channels plays were refused in the last hour because the channel is hidden. Someone probably has an old list open and is picking channels that won't play.",
+  "eiok-channels-unreadable": "The search service can't read which Channels are safe to show, so no Channel plays on Quest until it is fixed ({{ printf \"%.0f\" $values.A.Value }} plays refused in the last hour).",
+  "eiok-server-errors": "The search service broke on {{ printf \"%.0f\" $values.A.Value }} requests ({{ $labels.key }}) in the last 15 minutes. It is a fault in our code, and the visitors who asked got an error.",
+  "eiok-unit-restarted": "{{ $labels.name }} on {{ $labels.host }} crashed and was started again. Videos and captions it was handling were dropped, and it can crash again until the cause is found.",
+  "eiok-alert-inputs-missing": "Some numbers other alerts depend on have been missing for 30 minutes, so trouble with crashes, server errors, captions, memory or credits could go unreported. Expected while a server is off.",
 };
 test('#967 alert texts, word for word (a change here is a change the owner reads)', () => {
   for (const [uid, text] of Object.entries(SUMMARIES)) assert.equal(rules[uid].annotations.summary, text, uid);
@@ -232,4 +228,15 @@ test('hypercare (#967): the docs say it is retired, and the install step is mark
   const kit = readFileSync(new URL('../infra-check/README.md', import.meta.url), 'utf8');
   assert.match(kit, /# 11\. Hourly hypercare: RETIRED 2026-11-21 .*\n#\s+the removal commit\. Do not run these lines\.\n# 11\. Hourly hypercare/);
   assert.match(kit, /- Retired 2026-11-21 \(the timer was disabled at 17:04:04Z, Everything-is-OK#967\); kept until the removal commit:\n  hourly hypercare/);
+});
+
+// Everything-is-OK#1051: 2 of 5 fired twice on one or two bad links. The shapes of two real evenings, counts only.
+test('eiok-play-failures: 2 failures of 5 plays stay quiet, 3 of 7 fire', () => {
+  const play = (outcome, times) => counter({ __name__: 'eiok_play_outcome_total', host: 'linode', job: 'eiok', who: 'visitor', platform: 'android', plan: 'link', outcome }, times.map(at), DAY);
+  const twoOfFive = [play('eplayer', ['10:00', '10:05']), play('f20', ['10:10', '10:20', '10:30'])];
+  assert.equal(fires('eiok-play-failures', twoOfFive, '10:40').length, 0);
+  const threeOfSeven = [play('eplayer', ['10:00', '10:02', '10:05']), play('f20', ['10:10', '10:20', '10:30', '10:35'])];
+  assert.equal(fires('eiok-play-failures', threeOfSeven, '10:40').length, 1);
+  const threeOfTwelve = [play('eplayer', ['10:00', '10:02', '10:05']), play('f20', ['10:10', '10:11', '10:12', '10:13', '10:14', '10:15', '10:16', '10:17', '10:18'])];
+  assert.equal(fires('eiok-play-failures', threeOfTwelve, '10:40').length, 0, 'still a share of the plays');
 });

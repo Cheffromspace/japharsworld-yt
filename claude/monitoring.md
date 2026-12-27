@@ -53,6 +53,18 @@ credits, YouTube refusing the home relay (`yt_refused`: 3 or more bot/rate/PO-to
 after an hour without one, src/refusal.js; since 2026-10-25) (`alert.resolve`, src/alert.js), and the monitor's quota and API warnings (`discord.resolve`). Notices with no
 failed state (credits low, Data API quota, plan renewals, reports) have none.
 
+**What a message says** (owner, 2026-12-27: "Alerts are very noisy there's a lot of text. I want to know what's down and
+why it matters."): a red mark, the alert's title, and its summary; when it is over, a green mark, the title and how long it
+lasted (`MESSAGE` in `tools/grafana.mjs`). Several instances of one rule share one title; past 5 it says "and N more".
+- `summary` is that text: what is wrong, then why it matters to visitors, the server or the bill, in plain words, 200
+  characters at most, with no metric names, commands or panels. `look` is where to start looking: it is on the alert's page
+  in Grafana, not in Discord. `test/grafana.test.js` checks both on every rule.
+- Grafana's Discord notifier always adds an embed below: a title that links to the stack's alert list ("Open in Grafana"; only
+  its text is ours), a colour bar and a "Grafana v…" footer. None of these can be turned off there.
+- When Grafana's own query fails, the alert says "Can't check: <alert>", not that the thing itself is down.
+- The services' own posts (`src/alert.js`) carry Discord's `SUPPRESS_EMBEDS` flag, so a link never unfolds. The monitor's
+  posts are embeds themselves, where Discord doesn't unfold links, so they don't have it (it would hide the whole message).
+
 | Alert | Fires when |
 |---|---|
 | Home relay MB near its daily cap | today's home relay MB ≥ 75 % of `HOME_DAILY_MB` as the service reports it, 5 min |
@@ -81,6 +93,8 @@ failed state (credits low, Data API quota, plan renewals, reports) have none.
 | Caption lookups failing | 3 or more **different videos** in 6 h whose caption requests got none (`video_fail` `captions`: a request answered `temporarily_unavailable` or `failed`, each video once per 6 h), at once: the sources stopped answering, which `cc_outcome` never sees. One video YouTube can't serve doesn't fire it, however long its room keeps asking (Everything-is-OK#967, below; before stage 2, failing half-hours were counted instead) |
 | Video builds failing at Tunelio | 3 or more different videos in 1 h whose Tunelio build failed or timed out after `/create` accepted it (`video_fail` `build`), and no build succeeded in that hour (`build` `ok`), at once (#967) |
 | Home relay plays failing | 3 or more different videos failed at home in 1 h (`video_fail` `home`) and no home session got ready, at once (#967) |
+| 5 or more Channels down | `eiok-channels-down`: 5 or more shown slots hidden, counted as the "Channels hidden" stat does (no spares, retired slots or slots the owner hid), 30 min. The count sits around 4 and 5, so it stays firing until it has been under 5 for 24 h (`keep_firing_for`) and is repeated at most once a day (its own `repeat_interval`; the other rules repeat at the notification policy's interval). A research session for replacements starts from it on the owner's PC, which matches the uid. It replaced the monitor's own outage message (2026-12-27) |
+| Many plays failing for visitors | over 30 % of 5 or more visitor plays in 3 h failed, and at least 3 did (since 2026-12-27, Everything-is-OK#1051: 2 of 5 fired on one or two bad links), at once |
 | Many Channels plays refused | 10 or more Channels answers `unavailable` in 1 h (slots the list hides), at once (#967, hypercare's limit of #863) |
 | Channels status unreadable | 1 or more Channels plays refused in 1 h because the monitor's status can't be read (`channel` `unreadable`), at once: every Quest Channels play is refused meanwhile (#967, hypercare's CHMON of #863) |
 | Requests answered 5xx (critical) | any request answered 5xx that the service didn't mean to give, in 15 min (`http_5xx`, by route: a route that threw), at once; one alert per route. The by-design 5xx answers (search and captions 502, a broken home upload, a hidden Channels slot) are not counted (#967) |
@@ -196,6 +210,7 @@ The domain itself is the owner's to renew (auto-renew, several years ahead), bec
    GRAFANA_SA_TOKEN=glsa_...
    GRAFANA_DISCORD_WEBHOOK=https://discord.com/api/webhooks/...   # for now the same channel as ALERT_WEBHOOK
    DISCORD_CRITICAL_WEBHOOK=https://discord.com/api/webhooks/...  # optional: the critical channel (below)
+   SECURITY_AUDIT_DISCORD_WEBHOOK=https://discord.com/api/webhooks/...  # optional: the security channel (below)
    ```
    then `node tools/grafana.mjs push`. It creates the folder, the dashboard (`/d/everything-is-ok`), the Discord
    contact point and the alert rules, and is safe to re-run once it is allowed. **Until the production deploy that
@@ -215,13 +230,18 @@ The domain itself is the owner's to renew (auto-renew, several years ahead), bec
 sender's own env file; unset, that sender posts everything to its usual webhook as before:
 - Grafana (the repo's `.env` where `tools/grafana.mjs push` runs): every `severity=critical` rule goes to the contact
   point "Everything is OK Discord critical" (search or public address down, an unknown SSH login, keys/sshd/ufw
-  changed, sshd hardening off, the Linode disk at 88 %, a domain within 48 hours). The Channels mass outage and the domain
+  changed, sshd hardening off, the Linode disk at 88 %, a domain within 48 hours). "5 or more Channels down" and the domain
   within 7 days are plain warnings on the usual channel: no ping, no triage (owner, #246).
-- The Channels monitor (`/etc/japharsworld-yt-monitor.env` on the Linode): nothing for now (its mass outage is a plain
-  alert on the usual channel, #246); a send marked critical would go there.
+- The Channels monitor (`/etc/japharsworld-yt-monitor.env` on the Linode): nothing for now; a send marked critical would
+  go there.
 - Severe-alert triage (`~/yt-infra-check/.env` on the Optiplex): every SEVERE post.
 - Hypercare (the same `.env`): the "Fix:" findings (owner tasks) and their recoveries.
 The weekly report and the search service's own alerts (`ALERT_WEBHOOK`) stay on the usual channel.
+
+**Security channel** (owner, 2026-12-27): with `SECURITY_AUDIT_DISCORD_WEBHOOK` in the same `.env`, `eiok-ssh-unknown-login`,
+`eiok-security-change` and `eiok-sshd-not-hardened` go to a third contact point, "Everything is OK Discord security",
+instead of the critical one. They stay critical and still ping. Unset, they go where the critical ones go. Only a full
+`push` writes contact points, and `push-rule` with the variable set needs that one to exist already.
 
 **Tonight board** (world #248, owner 2026-10-26): `/d/everything-is-ok-tonight`, "Everything is OK · Tonight", pushed with
 the ops dashboard (`tonight()` in `tools/grafana.mjs`, `grafana/tonight.json`). "How cozy is it right now": the vibe word
@@ -453,6 +473,10 @@ back on: `systemctl --user enable --now yt-hypercare.timer` (the saved count was
 
 ## Severe alert triage (Optiplex agent)
 
+**Retired 2026-12-27 (its timer is disabled); the section is kept for reference.** New alerts are now watched and
+investigated from the owner's PC; don't install or re-enable it. Nothing but the tests depends on the summaries'
+"SECURITY:" prefix any more; it stays because it says what kind of alert it is.
+
 The same headless Claude Code on the Optiplex, woken by a critical Grafana alert (owner, 2026-10-26;
 `infra-check/triage.mjs`, `triage-prompt.md` and the `yt-infra-triage` user timer). The home network stays
 outbound-only, so nothing calls in: every 2 minutes the timer asks Grafana Cloud's alertmanager (the weekly check's
@@ -479,7 +503,7 @@ The critical rules (`tools/grafana.mjs`, 2026-10-26): `eiok-search-down`, `eiok-
 (owner: "search service much more critical"), `eiok-ssh-unknown-login`, `eiok-security-change`,
 `eiok-sshd-not-hardened`, `eiok-linode-disk-88` (80 % is a warning; 70 %/80 % until 2026-10-27, when a full home
 cache at `HOME_MAX_GB=12` put `/` at ~76 %), `eiok-domain-expiry-critical` (48 hours; the 7-day one is a warning
-since #246); the mass Channels outage warning is the monitor's own since 2026-10-29 (`eiok-channels-mass-down` retired). With `GRAFANA_DISCORD_MENTION` in
+since #246); the Channels outage warning is `eiok-channels-down`, a warning, since 2026-12-27 (the monitor's own from 2026-10-29 until then; `eiok-channels-mass-down` stays retired). With `GRAFANA_DISCORD_MENTION` in
 the repo's local `.env` the contact point pings the owner on these (firing only), and `DISCORD_MENTION_ID` in
 `~/yt-infra-check/.env` makes every "SEVERE:" triage post ping them; both IDs stay out of the repo. A rule raised to critical is triaged
 from its next firing. Test the path with `node /opt/japharsworld-yt-relay/infra-check/triage.mjs --synthetic

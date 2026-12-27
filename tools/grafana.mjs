@@ -14,6 +14,9 @@
 //   GRAFANA_DISCORD_MENTION   optional: a Discord user ID mentioned on firing critical alerts only (kept out of the repo)
 //   DISCORD_CRITICAL_WEBHOOK  optional: the critical-alerts channel (world #195, owner 2026-10-26). With it, severity=critical
 //                             rules go to their own contact point there; without it, everything goes to the one above.
+//   SECURITY_AUDIT_DISCORD_WEBHOOK  optional: the security channel (owner, 2026-12-27). With it, the SECURITY_RULES go to
+//                             their own contact point there, still critical and still with the mention; without it they
+//                             go where the critical ones go.
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { HOUR_CREDITS, HOME_FIRST_PERCENT } from '../src/spend.js';
 import { REFUSAL_CLASSES, REFUSAL_WHERE } from '../src/refusal.js';
@@ -35,6 +38,8 @@ const TONIGHT_UID = 'everything-is-ok-tonight';
 const FOLDER = { uid: 'everything-is-ok', title: 'Everything is OK' };
 const RECEIVER = 'Everything is OK Discord';
 const CRITICAL_RECEIVER = 'Everything is OK Discord critical';
+const SECURITY_RECEIVER = 'Everything is OK Discord security';
+const SECURITY_RULES = ['eiok-ssh-unknown-login', 'eiok-security-change', 'eiok-sshd-not-hardened'];
 
 // Staging (#160, deploy/alloy/staging.alloy) sends the same metrics with env="staging"; production's carry no env label,
 // so this matcher keeps every one of them. Added to every selector of every query and rule at build time (owner,
@@ -567,59 +572,91 @@ export function tonight() {
   });
 }
 
+// What a Discord notification says (owner, 2026-12-27: "I want to know what's down and why it matters", "much more
+// compact"): per firing alert a red mark, the rule's title and its summary; per resolved one a green mark, the title and how
+// long it lasted. No values, labels or links. Instances of one rule (Grafana groups by rule) share one title. At most
+// SHOWN of each, the rest as a number, so the text stays under Discord's 2,000 characters.
+// DatasourceError / DatasourceNoData: Grafana's own query failed. Those alerts carry the rule's summary, which would read
+// as the outage itself, so they say what is known instead.
+const SHOWN = 5;
+const TITLE = '{{ $t := .Labels.alertname }}{{ $blind := or (eq $t "DatasourceError") (eq $t "DatasourceNoData") }}{{ if $blind }}{{ $t = printf "Can\'t check: %s" .Labels.rulename }}{{ end }}';
+const more = (list) => `{{ if gt (len ${list}) ${SHOWN} }}and {{ len (slice ${list} ${SHOWN}) }} more\n{{ end }}`;
+export const MESSAGE = '{{ $title := "" }}{{ $text := "" }}'
+  + `{{ range $i, $a := .Alerts.Firing }}{{ if lt $i ${SHOWN} }}${TITLE}`
+  + '{{ $s := .Annotations.summary }}{{ if $blind }}{{ $s = "Grafana could not read the numbers behind this alert, so it can\'t warn until that works again. Nothing is known to be down." }}{{ end }}'
+  + '{{ if ne $t $title }}🔴 **{{ $t }}**\n{{ end }}{{ if and $s (ne $s $text) }}{{ $s }}\n{{ end }}{{ $title = $t }}{{ $text = $s }}{{ end }}{{ end }}'
+  + more('.Alerts.Firing')
+  // Whole minutes, "2h5m0s" written as "2h 5m".
+  + `{{ range $i, $a := .Alerts.Resolved }}{{ if lt $i ${SHOWN} }}${TITLE}`
+  + '🟢 **{{ $t }}**: back to normal after {{ ((.EndsAt.Sub .StartsAt).Round 60000000000).String | reReplaceAll "m0s$" "m" | reReplaceAll "h0m$" "h" | reReplaceAll "h([0-9])" "h $1" }}\n{{ end }}{{ end }}'
+  + more('.Alerts.Resolved');
+
 // The Discord contact point. With a mention (owner, 2026-10-26) a notification with a firing severity=critical alert
-// starts with <@id>, so it pings; warnings and resolved notices don't. Grafana's default text follows unchanged.
+// starts with <@id>, so it pings; warnings and resolved notices don't. Grafana's notifier always adds an embed under the
+// message: a title linked to the stack's alert list, a colour bar and a "Grafana v…" footer. Only the title's text is ours.
 export function contactPoint(url, mention, name = RECEIVER) {
-  const settings = { url, use_discord_username: false };
+  const settings = { url, use_discord_username: false, title: 'Open in Grafana', message: MESSAGE };
   if (mention) {
     if (!/^\d{5,25}$/.test(mention)) throw new Error('GRAFANA_DISCORD_MENTION must be a Discord user ID (digits)');
     settings.message = `{{ $critical := false }}{{ range .Alerts.Firing }}{{ if eq .Labels.severity "critical" }}{{ $critical = true }}{{ end }}{{ end }}`
-      + `{{ if $critical }}<@${mention}> {{ end }}{{ template "default.message" . }}`;
+      + `{{ if $critical }}<@${mention}> {{ end }}${MESSAGE}`;
   }
   return { name, type: 'discord', settings, disableResolveMessage: false };
 }
 
+// The contact points a push writes: [name, webhook], one per webhook that is set.
+export function contactPoints(e = env) {
+  return [[RECEIVER, e.GRAFANA_DISCORD_WEBHOOK], [CRITICAL_RECEIVER, e.DISCORD_CRITICAL_WEBHOOK], [SECURITY_RECEIVER, e.SECURITY_AUDIT_DISCORD_WEBHOOK]]
+    .filter(([, url]) => url).map(([name, url]) => contactPoint(url, e.GRAFANA_DISCORD_MENTION, name));
+}
+
 // Alerts for what the services can't report about themselves (they already alert Discord on their own problems).
 // critical: severity=critical rules go to the critical channel's contact point (push: when DISCORD_CRITICAL_WEBHOOK is
-// set; build: always, so the reviewed copy shows the routing).
-export function alertRules(dsUid, { critical = false } = {}) {
-  const rule = (uid, title, expr, { forM = 5, summary, noData = 'OK', severity = 'warning', onError = 'Error' }) => ({
+// set; build: always, so the reviewed copy shows the routing). security: the same for SECURITY_RULES and
+// SECURITY_AUDIT_DISCORD_WEBHOOK.
+// summary is the Discord text: what is wrong, then why it matters to visitors, the server or the bill, in plain words and
+// about 200 characters. look is where to start looking; Discord doesn't show it, the alert's page in Grafana does.
+export function alertRules(dsUid, { critical = false, security = false } = {}) {
+  const receiver = (uid, severity) => (security && SECURITY_RULES.includes(uid) ? SECURITY_RECEIVER : critical && severity === 'critical' ? CRITICAL_RECEIVER : RECEIVER);
+  const rule = (uid, title, expr, { forM = 5, summary, look, noData = 'OK', severity = 'warning', onError = 'Error', over = 0, keepFiring, repeat }) => ({
     uid, title, folderUID: FOLDER.uid, ruleGroup: 'everything-is-ok', condition: 'C', for: `${forM}m`, noDataState: noData, execErrState: onError,
-    annotations: { summary }, labels: { project: 'everything-is-ok', severity },
-    notification_settings: { receiver: critical && severity === 'critical' ? CRITICAL_RECEIVER : RECEIVER },
+    ...(keepFiring && { keep_firing_for: keepFiring }),
+    annotations: { summary, look }, labels: { project: 'everything-is-ok', severity },
+    notification_settings: { receiver: receiver(uid, severity), ...(repeat && { repeat_interval: repeat }) },
     data: [
       { refId: 'A', relativeTimeRange: { from: 900, to: 0 }, datasourceUid: dsUid, model: { refId: 'A', expr, instant: true } },
-      { refId: 'C', datasourceUid: '__expr__', model: { refId: 'C', type: 'threshold', expression: 'A', conditions: [{ evaluator: { type: 'gt', params: [0] } }] } },
+      { refId: 'C', datasourceUid: '__expr__', model: { refId: 'C', type: 'threshold', expression: 'A', conditions: [{ evaluator: { type: 'gt', params: [over] } }] } },
     ],
   });
   // The condition is "A > 0", so every expression is positive when it fires (2026-10-26: "x < 1" returned 0 when down
-  // and "days < 14" went negative once expired, so those never fired). test/grafana.test.js checks the shape.
+  // and "days < 14" went negative once expired, so those never fired). test/grafana.test.js checks the shape. `over` moves
+  // the 0 for a rule whose value is a plain count.
   return scoped([
-    rule('eiok-linode-silent', 'Linode sends nothing', 'absent_over_time(eiok_search_up{host="linode"}[10m])', { summary: 'No metrics from the Linode for 10 minutes: the server, Alloy or the exporter is down.' }),
-    rule('eiok-optiplex-silent', 'Optiplex sends nothing', 'absent_over_time(node_time_seconds{host="optiplex"}[15m])', { summary: 'No metrics from the Optiplex for 15 minutes: searches fall back and flash checks wait.' }),
-    rule('eiok-search-down', 'Search service down', '1 - max_over_time(eiok_search_up[5m])', { severity: 'critical', summary: 'The search service has not answered /healthz on the Linode for 5 minutes.' }),
-    rule('eiok-public-down', 'yt.japharsworld.com unreachable', '1 - max_over_time(probe_success{job=~".*search-healthz.*"}[10m])', { forM: 5, severity: 'critical', summary: 'https://yt.japharsworld.com/healthz failed from outside for 10 minutes (Caddy, TLS or DNS).' }),
+    rule('eiok-linode-silent', 'Linode sends nothing', 'absent_over_time(eiok_search_up{host="linode"}[10m])', { summary: 'The Linode has sent no metrics for 10 minutes. If the server is down, visitors have no search, captions or videos; if only its reporting broke, most other alerts are blind.', look: 'the server itself, then Alloy and japharsworld-yt-exporter on the Linode' }),
+    rule('eiok-optiplex-silent', 'Optiplex sends nothing', 'absent_over_time(node_time_seconds{host="optiplex"}[15m])', { summary: 'The Optiplex has sent no metrics for 15 minutes. While it is off, searches and plays lean on the Linode and Tunelio (credits), and Channels flash checks wait.', look: 'the machine itself, then Alloy on the Optiplex' }),
+    rule('eiok-search-down', 'Search service down', '1 - max_over_time(eiok_search_up[5m])', { severity: 'critical', summary: 'The search service on the Linode has not answered for 5 minutes. Visitors can\'t search, get captions or start videos until it is back.', look: '`systemctl status japharsworld-yt` and `journalctl -u japharsworld-yt` on the Linode' }),
+    rule('eiok-public-down', 'yt.japharsworld.com unreachable', '1 - max_over_time(probe_success{job=~".*search-healthz.*"}[10m])', { forM: 5, severity: 'critical', summary: 'yt.japharsworld.com has not answered from outside for 10 minutes (web server, certificate or DNS). Visitors can\'t search, get captions or start videos.', look: 'https://yt.japharsworld.com/healthz from outside; `journalctl -u caddy` on the Linode; DNS' }),
     // The short domain (owner, 2026-10-25): the public world bakes https://eiok.cc/s/… for Quest search.
-    rule('eiok-short-down', 'eiok.cc unreachable', '1 - max_over_time(probe_success{job=~".*short-healthz.*"}[10m])', { forM: 5, severity: 'critical', summary: 'https://eiok.cc/healthz failed from outside for 10 minutes (Caddy, TLS or DNS): Quest search in the world is down.' }),
+    rule('eiok-short-down', 'eiok.cc unreachable', '1 - max_over_time(probe_success{job=~".*short-healthz.*"}[10m])', { forM: 5, severity: 'critical', summary: 'eiok.cc has not answered from outside for 10 minutes (web server, certificate or DNS). Quest visitors can\'t search in the world.', look: 'https://eiok.cc/healthz from outside; `journalctl -u caddy` on the Linode; DNS' }),
     // Caddy renews 30 days ahead, so under 14 days left means renewal is failing.
-    rule('eiok-cert-expiry', 'TLS certificate expiring', '14 - min by (job) (probe_ssl_earliest_cert_expiry{job=~".*(search|short)-healthz.*"} - time()) / 86400', { forM: 60, summary: 'A public certificate has under 14 days left ({{ $labels.job }}); Caddy should have renewed it at 30. Check `journalctl -u caddy` on the Linode.' }),
+    rule('eiok-cert-expiry', 'TLS certificate expiring', '14 - min by (job) (probe_ssl_earliest_cert_expiry{job=~".*(search|short)-healthz.*"} - time()) / 86400', { forM: 60, summary: 'The certificate for {{ if match "short" $labels.job }}eiok.cc{{ else }}yt.japharsworld.com{{ end }} runs out in under 14 days and did not renew itself. When it does, visitors lose what that address serves.', look: '`journalctl -u caddy` on the Linode (Caddy renews 30 days ahead)' }),
     // Domain registrations from RDAP (metrics/poll.js domainPass): renewal is the owner's (auto-renew, years ahead).
-    rule('eiok-domain-expiry', 'Domain expires within 30 days', '30 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, summary: '{{ $labels.source }} expires within 30 days. The world bakes it: renew it at the registrar (Cloudflare for eiok.cc).' }),
-    rule('eiok-domain-expiry-urgent', 'Domain expires within 7 days', '7 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, summary: 'URGENT: {{ $labels.source }} expires within 7 days. When it lapses, the public world breaks until it is renewed.' }),
+    rule('eiok-domain-expiry', 'Domain expires within 30 days', '30 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, summary: '{{ reReplaceAll "^domain:" "" $labels.source }} expires within 30 days. The public world depends on it and breaks if it lapses: renew it at the registrar.', look: 'the registrar (Cloudflare for eiok.cc)' }),
+    rule('eiok-domain-expiry-urgent', 'Domain expires within 7 days', '7 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, summary: 'URGENT: {{ reReplaceAll "^domain:" "" $labels.source }} expires within 7 days. When it lapses, the public world breaks until it is renewed: renew it at the registrar.', look: 'the registrar (Cloudflare for eiok.cc)' }),
     // The last 48 hours are critical: the critical channel and the mention (owner, #246).
-    rule('eiok-domain-expiry-critical', 'Domain expires within 48 hours', '2 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, severity: 'critical', summary: 'CRITICAL: {{ $labels.source }} expires within 48 hours. Renew it at the registrar now (Cloudflare for eiok.cc): when it lapses, the public world breaks.' }),
-    rule('eiok-domain-check-stale', 'Domain expiry check failing', '(time() - max by (source) (eiok_poll_timestamp_seconds{source=~"domain:.*"})) > 3 * 86400 or absent(eiok_poll_timestamp_seconds{source="domain:eiok.cc"}) or absent(eiok_poll_timestamp_seconds{source="domain:japharsworld.com"})', { forM: 60, summary: 'No good RDAP answer for a domain in 3 days (or never): the expiry alerts are blind. See `journalctl -u japharsworld-yt-metrics | grep domain_` on the Linode.' }),
+    rule('eiok-domain-expiry-critical', 'Domain expires within 48 hours', '2 - min by (source) (eiok_poll{source=~"domain:.*",metric="expires"} - time()) / 86400', { forM: 60, severity: 'critical', summary: 'CRITICAL: {{ reReplaceAll "^domain:" "" $labels.source }} expires within 48 hours. When it lapses, the public world breaks: renew it at the registrar now (Cloudflare for eiok.cc).', look: 'the registrar (Cloudflare for eiok.cc)' }),
+    rule('eiok-domain-check-stale', 'Domain expiry check failing', '(time() - max by (source) (eiok_poll_timestamp_seconds{source=~"domain:.*"})) > 3 * 86400 or absent(eiok_poll_timestamp_seconds{source="domain:eiok.cc"}) or absent(eiok_poll_timestamp_seconds{source="domain:japharsworld.com"})', { forM: 60, summary: 'We have not been able to read a domain\'s expiry date for 3 days. If a domain is about to lapse, no alert will say so, and the public world breaks when one does.', look: '`journalctl -u japharsworld-yt-metrics | grep domain_` on the Linode' }),
     // Owner, 2026-10-25: at 6 jobs a run the 14:00 UTC daily batch (~60 jobs) takes ~3.5 h, so it gets 5 h; other jobs 2 h.
     // Owner, 2026-10-25 (YouTube risk fix 2): a home worker that is online but fails, which "no search worker" misses,
     // and captions answered mostly by Tunelio.
-    rule('eiok-worker-not-serving', 'Searches not served by the home relay', '(1 - (sum(increase(eiok_events_total{metric="search_source",key="worker"}[30m])) or vector(0)) / sum(increase(eiok_events_total{metric="search_source"}[30m]))) > 0.5 and on() sum(increase(eiok_events_total{metric="search_source"}[30m])) >= 3 and on() max(eiok_relay_workers_online) > 0', { forM: 5, summary: 'The home relay worker is online, but over half of the last 30 minutes’ searches (3 or more) were served by the Linode or the Data API: YouTube may be refusing the home IP (see YouTube refusals).' }),
+    rule('eiok-worker-not-serving', 'Searches not served by the home relay', '(1 - (sum(increase(eiok_events_total{metric="search_source",key="worker"}[30m])) or vector(0)) / sum(increase(eiok_events_total{metric="search_source"}[30m]))) > 0.5 and on() sum(increase(eiok_events_total{metric="search_source"}[30m])) >= 3 and on() max(eiok_relay_workers_online) > 0', { forM: 5, summary: 'The home relay is online, but over half of the last 30 minutes\' searches went elsewhere. YouTube may be refusing the home address; the fallbacks are blocked more often, so searches can start failing.', look: 'the YouTube refusals panel' }),
     // Not cc_words estimated > real: manual tracks never carry word timing, so that held on normal days (10-24: 104
     // estimated, 71 real, every track from the home worker). Tunelio answering instead of the free sources is the sign.
-    rule('eiok-captions-paid', 'Captions falling back to Tunelio', 'sum(increase(eiok_events_total{metric="cc_via",key="tunelio"}[6h])) - (sum(increase(eiok_events_total{metric="cc_via",key=~"worker|local"}[6h])) or vector(0)) > 0 and on() sum(increase(eiok_events_total{metric="cc_via",key="tunelio"}[6h])) >= 3', { forM: 30, summary: 'Over the last 6 hours Tunelio (credits, segment timing) answered more caption fetches than the free sources (home relay, yt-dlp): YouTube may be refusing caption requests (see YouTube refusals).' }),
+    rule('eiok-captions-paid', 'Captions falling back to Tunelio', 'sum(increase(eiok_events_total{metric="cc_via",key="tunelio"}[6h])) - (sum(increase(eiok_events_total{metric="cc_via",key=~"worker|local"}[6h])) or vector(0)) > 0 and on() sum(increase(eiok_events_total{metric="cc_via",key="tunelio"}[6h])) >= 3', { forM: 30, summary: 'Over the last 6 hours more captions came from Tunelio than from the free sources. That costs credits and gives rougher caption timing; YouTube may be refusing our caption requests.', look: 'the YouTube refusals panel' }),
     // A silent total failure: every lookup answers, with no tracks (world #428). Hypercare has the same check and ends
     // itself after 7 clean days, so this one stays. Its numbers and reasons: infra-check/hypercare.mjs CAP0. Replayed over
     // prod's lookups of 2026-10-26 to 10-31 it never fires (at most 4 videos). At 0.5, as increase() extrapolates.
-    rule('eiok-captions-empty', 'No video has caption tracks', 'sum(increase(eiok_events_total{metric="cc_outcome",key="none"}[6h])) >= 5 unless on() sum(increase(eiok_events_total{metric="cc_outcome",key="tracks"}[6h])) >= 0.5', { forM: 0, summary: 'Over the last 6 hours, 5 or more videos looked up had no caption tracks and none had any: caption lookups may be failing silently. See `node tools/ops.mjs events --event captions_via,captions_source_failed` and the Captions panel.' }),
+    rule('eiok-captions-empty', 'No video has caption tracks', 'sum(increase(eiok_events_total{metric="cc_outcome",key="none"}[6h])) >= 5 unless on() sum(increase(eiok_events_total{metric="cc_outcome",key="tracks"}[6h])) >= 0.5', { forM: 0, summary: 'Not one video looked up in the last 6 hours had captions (5 or more tried). Caption lookups are probably broken without an error, so visitors see "no captions" on everything.', look: '`node tools/ops.mjs events --event captions_via,captions_source_failed` and the Captions panel' }),
     // Every source throwing, which eiok-captions-empty can't see: resolve returns null, so nothing reaches cc_outcome, and
     // the answer is temporarily_unavailable. failed is a throw that reached the route. Not list_unavailable: no free source
     // online (15 on 10-28), which the worker alerts cover. Neither key had ever counted by 2026-10-31.
@@ -629,18 +666,18 @@ export function alertRules(dsUid, { critical = false } = {}) {
     // src/videofail.js; the IDs stay in its memory). 3 different videos in 6 h: before 2026-11-21 neither key had ever
     // counted, and that day's 4 answers were one video. Until this counter was live (stage 1 of #967) it counted failing
     // half-hours; one room asking about one stuck video for hours can no longer fire it.
-    rule('eiok-captions-failing', 'Caption lookups failing', 'sum(increase(eiok_events_total{metric="video_fail",key="captions"}[6h])) >= 3', { forM: 0, summary: 'Captions are failing: {{ printf "%.0f" $values.A.Value }} different videos got no captions when visitors asked, in the last 6 hours (each video counted once, however often it was asked for). One video YouTube can\'t serve does not fire this. Look: `node tools/ops.mjs events --event captions_source_failed,captions_via`, the Captions panel, and whether the home worker restarted (eiok-unit-restarted).' }),
+    rule('eiok-captions-failing', 'Caption lookups failing', 'sum(increase(eiok_events_total{metric="video_fail",key="captions"}[6h])) >= 3', { forM: 0, summary: 'Captions failed for {{ printf "%.0f" $values.A.Value }} different videos in the last 6 hours. Visitors who turned captions on for them got none.', look: '`node tools/ops.mjs events --event captions_source_failed,captions_via`, the Captions panel, and whether the home worker restarted (eiok-unit-restarted)' }),
     // Owner, 2026-10-26: the flash worker's YouTube refusals (metrics/exporter.js, yt_refusal flash:<class>), which the
     // search service's own refusal alert (src/refusal.js, the relay worker's) never sees. As there: 3 or more bot, rate,
     // PO-token or 403 refusals, here within 30 minutes (the worker runs every 20).
-    rule('eiok-flash-refusals', 'Flash checks refused by YouTube', 'sum(increase(eiok_events_total{metric="yt_refusal",key=~"flash:(bot|rate|potoken|forbidden)"}[30m])) - 2', { forM: 0, summary: 'The Optiplex flash-check worker met 3 or more YouTube refusals (bot wall, rate limit, PO token or 403) in 30 minutes: the home IP may be flagged, which hits the relay worker too. Check `journalctl -u japharsworld-yt-slotworker` on the Optiplex.' }),
-    rule('eiok-checks-waiting', 'Flash checks waiting', 'max(eiok_jobs_oldest_pending_seconds{reason="other"}) > 7200 or max(eiok_jobs_oldest_pending_seconds{reason="daily"}) > 18000', { summary: 'A new/candidate/manual resolution or flash job has waited over 2 hours, or the daily batch over 5 hours; the Optiplex worker runs every 20 minutes, 6 jobs a run.' }),
+    rule('eiok-flash-refusals', 'Flash checks refused by YouTube', 'sum(increase(eiok_events_total{metric="yt_refusal",key=~"flash:(bot|rate|potoken|forbidden)"}[30m])) - 2', { forM: 0, summary: 'YouTube refused the Optiplex\'s Channels flash checks 3 or more times in 30 minutes. The home address may be flagged, which would also hit searches, captions and home plays.', look: '`journalctl -u japharsworld-yt-slotworker` on the Optiplex' }),
+    rule('eiok-checks-waiting', 'Flash checks waiting', 'max(eiok_jobs_oldest_pending_seconds{reason="other"}) > 7200 or max(eiok_jobs_oldest_pending_seconds{reason="daily"}) > 18000', { summary: 'Channels flash checks have waited for hours (2 for a new stream, 5 for the daily round). Replacement streams stay hidden from visitors until they are checked; the Optiplex worker may be stuck.', look: '`journalctl -u japharsworld-yt-slotworker` on the Optiplex (it runs every 20 minutes, 6 jobs a run)' }),
     // Owner, 2026-10-23 (the dashboard audit): the home relay's cap and worker, and the credits lasting to renewal.
     // Ratios of the caps the service reports, so an env change moves the alert with it. MB warned at 90 % until
     // 2026-10-31: 68 % was used by 14:00 Chicago with the evening to come, so 90 % left too little time to act.
-    rule('eiok-home-cap', 'Home relay MB near its daily cap', 'max(eiok_home_today{key="mb"}) / max(eiok_home_today{key="cap_mb"}) >= 0.75', { forM: 5, summary: 'The home relay has used 75 % of HOME_DAILY_MB today. At the cap (reset at midnight Chicago), long videos go to Tunelio (credits; long HLS builds can fail on Quest) or youtube.com. `node tools/ops.mjs state` shows both caps.' }),
-    rule('eiok-home-builds', 'Home relay builds near their daily cap', 'max(eiok_home_today{key="builds"}) / max(eiok_home_today{key="cap_builds"}) >= 0.9', { forM: 5, summary: 'The home relay has used 90 % of HOME_DAILY_BUILDS today. At the cap (reset at midnight Chicago), long videos go to Tunelio (credits; long HLS builds can fail on Quest) or youtube.com. `node tools/ops.mjs state` shows both caps.' }),
-    rule('eiok-home-worker', 'Home relay has no worker', '1 - max(eiok_home_today{key="workers"})', { forM: 15, summary: 'No media worker (the Optiplex relay) connected for 15 minutes: home relay plays fall back to Tunelio or youtube.com.' }),
+    rule('eiok-home-cap', 'Home relay MB near its daily cap', 'max(eiok_home_today{key="mb"}) / max(eiok_home_today{key="cap_mb"}) >= 0.75', { forM: 5, summary: 'The home relay has used 75 % of today\'s data limit. If it runs out before midnight Chicago, long videos cost Tunelio credits or drop to YouTube, and some fail on Quest.', look: '`node tools/ops.mjs state` shows both caps (HOME_DAILY_MB)' }),
+    rule('eiok-home-builds', 'Home relay builds near their daily cap', 'max(eiok_home_today{key="builds"}) / max(eiok_home_today{key="cap_builds"}) >= 0.9', { forM: 5, summary: 'The home relay has used 90 % of today\'s video limit. When it runs out, until midnight Chicago long videos cost Tunelio credits or drop to YouTube, and some fail on Quest.', look: '`node tools/ops.mjs state` shows both caps (HOME_DAILY_BUILDS)' }),
+    rule('eiok-home-worker', 'Home relay has no worker', '1 - max(eiok_home_today{key="workers"})', { forM: 15, summary: 'The home relay on the Optiplex has been disconnected for 15 minutes. Its plays go to Tunelio (credits) or to YouTube at 360p instead.', look: '`journalctl -u japharsworld-yt-relay` on the Optiplex' }),
     // Everything-is-OK#967 (2026-11-21, the owner: stop the hourly hypercare timer and fold what is useful into Grafana).
     // These were hypercare's journal counts. The service counts different videos for them (video_fail, once per video
     // and hour: src/videofail.js; the IDs stay in its memory), and each fires only when the thing also stopped working in
@@ -648,24 +685,30 @@ export function alertRules(dsUid, { critical = false } = {}) {
     // Builds: different videos whose Tunelio build /create accepted then failed or timed out (build_failed: 524, 503, no
     // answer; warm-ups included). The provider refusing a video (tunelio_failed, its 409 "not ready") is not counted:
     // the service alerts on its own when Tunelio fails (5xx, 401, 402, src/playback.js). Hypercare's version counted 524s.
-    rule('eiok-builds-failing', 'Video builds failing at Tunelio', 'sum(increase(eiok_events_total{metric="video_fail",key="build"}[1h])) >= 3 unless on() sum(increase(eiok_events_total{metric="build",key="ok"}[1h])) >= 0.5', { forM: 0, summary: 'Tunelio builds are failing: {{ printf "%.0f" $values.A.Value }} different videos\' builds failed or timed out in the last hour, and no Tunelio build succeeded in that hour. One video Tunelio refuses does not fire this. Look: `node tools/ops.mjs events --event build_failed,tunelio_error,tunelio_link` and the failed builds on the dashboard.' }),
+    rule('eiok-builds-failing', 'Video builds failing at Tunelio', 'sum(increase(eiok_events_total{metric="video_fail",key="build"}[1h])) >= 3 unless on() sum(increase(eiok_events_total{metric="build",key="ok"}[1h])) >= 0.5', { forM: 0, summary: 'Tunelio failed on {{ printf "%.0f" $values.A.Value }} different videos in the last hour and prepared none. Visitors whose video needs it wait, then get YouTube at 360p or nothing.', look: '`node tools/ops.mjs events --event build_failed,tunelio_error,tunelio_link` and the failed builds on the dashboard' }),
     // Home: different videos whose home session failed (src/home.js #fail, not a growing playlist given up on purpose).
-    rule('eiok-home-failing', 'Home relay plays failing', 'sum(increase(eiok_events_total{metric="video_fail",key="home"}[1h])) >= 3 unless on() sum(increase(eiok_events_total{metric="home",key="ready"}[1h])) >= 0.5', { forM: 0, summary: 'The home relay is failing: {{ printf "%.0f" $values.A.Value }} different videos failed at home in the last hour and none got ready. One video that fails at home does not fire this. Look: `node tools/ops.mjs events --event home_failed,home_ready`, then `journalctl -u japharsworld-yt-relay -n 80` on the Optiplex.' }),
+    rule('eiok-home-failing', 'Home relay plays failing', 'sum(increase(eiok_events_total{metric="video_fail",key="home"}[1h])) >= 3 unless on() sum(increase(eiok_events_total{metric="home",key="ready"}[1h])) >= 0.5', { forM: 0, summary: 'The home relay failed on {{ printf "%.0f" $values.A.Value }} different videos in the last hour and got none ready. Those plays fall back to Tunelio (credits) or YouTube at 360p.', look: '`node tools/ops.mjs events --event home_failed,home_ready`, then `journalctl -u japharsworld-yt-relay -n 80` on the Optiplex' }),
     // Channels: a hidden slot answers 503 by design (#776); hypercare's limit, 10 in an hour (#863: one visitor on a stale
     // list retries about six times, our own checks add three). Its two firings ever (#520, #554) were our own sweeps.
-    rule('eiok-channels-refused', 'Many Channels plays refused', 'sum(increase(eiok_events_total{metric="channel",key="unavailable"}[1h])) >= 10', { forM: 0, summary: '{{ printf "%.0f" $values.A.Value }} Channels plays were refused in the last hour: slots the list hides (stale lists, our own checks). Look: `node tools/ops.mjs events --event channel_refused`.' }),
+    rule('eiok-channels-refused', 'Many Channels plays refused', 'sum(increase(eiok_events_total{metric="channel",key="unavailable"}[1h])) >= 10', { forM: 0, summary: '{{ printf "%.0f" $values.A.Value }} Channels plays were refused in the last hour because the channel is hidden. Someone probably has an old list open and is picking channels that won\'t play.', look: '`node tools/ops.mjs events --event channel_refused`' }),
+    // Shown Channels slots hidden now, as the dashboard's "Channels hidden" counts them (no spares, retired slots or slots
+    // the owner hid). Owner, 2026-12-27: 5 or more opens a research session for replacements on the owner's PC, which
+    // matches this uid. It replaces the monitor's own outage message. The count sits around 4 and 5, so the alert stays
+    // firing until it has been under 5 for 24 hours (owner: "It can cool down for 24 hours at least"), and is sent again
+    // at most once a day. The plain count against 4, not a filter: an empty result would leave the summary no number.
+    rule('eiok-channels-down', '5 or more Channels down', 'sum(eiok_slot_hidden * on(slot) (1 - eiok_slot_spare))', { forM: 30, over: 4, keepFiring: '24h', repeat: '24h', summary: '{{ printf "%.0f" $values.A.Value }} Channels are hidden because their stream ended or failed the flash check. Visitors have that many fewer to pick from until replacements are found.', look: '`slotmon report` on the Linode' }),
     // A monitor status the service can't read refuses every Quest Channels play (src/channels.js monitor_unreadable,
     // logged at most once a minute); hypercare's CHMON fired on the first (#863). Counted as channel unreadable (#967).
-    rule('eiok-channels-unreadable', 'Channels status unreadable', 'sum(increase(eiok_events_total{metric="channel",key="unreadable"}[1h])) >= 0.5', { forM: 0, summary: 'The search service can\'t read the Channels monitor\'s status: {{ printf "%.0f" $values.A.Value }} Quest Channels plays were refused for it in the last hour, and every one will be until it is fixed. Look: `node tools/ops.mjs events --event channel_refused` (why status_unreadable or status_missing), then the monitor database on the Linode.' }),
+    rule('eiok-channels-unreadable', 'Channels status unreadable', 'sum(increase(eiok_events_total{metric="channel",key="unreadable"}[1h])) >= 0.5', { forM: 0, summary: 'The search service can\'t read which Channels are safe to show, so no Channel plays on Quest until it is fixed ({{ printf "%.0f" $values.A.Value }} plays refused in the last hour).', look: '`node tools/ops.mjs events --event channel_refused` (why status_unreadable or status_missing), then the monitor database on the Linode' }),
     // A request answered 5xx that the service didn't mean to give: a route that threw (src/server.js BY_DESIGN_5XX
     // lists the 5xx answers given on purpose, which have alerts of their own or aren't faults). Hypercare counted these
     // from the journal (3 an hour); none was seen in the reads of 2026-11-19 to 11-21. At the first one (#967, item 5).
-    rule('eiok-server-errors', 'Requests answered 5xx', 'sum by (key) (increase(eiok_events_total{metric="http_5xx"}[15m])) >= 0.5', { forM: 0, severity: 'critical', summary: '{{ printf "%.0f" $values.A.Value }} {{ $labels.key }} requests were answered 5xx in the last 15 minutes: a fault in the search service (a route that threw), not a refusal it gives on purpose. Look: `node tools/ops.mjs events --event error` for the route and the error.' }),
+    rule('eiok-server-errors', 'Requests answered 5xx', 'sum by (key) (increase(eiok_events_total{metric="http_5xx"}[15m])) >= 0.5', { forM: 0, severity: 'critical', summary: 'The search service broke on {{ printf "%.0f" $values.A.Value }} requests ({{ $labels.key }}) in the last 15 minutes. It is a fault in our code, and the visitors who asked got an error.', look: '`node tools/ops.mjs events --event error` for the route and the error' }),
     // A crash (Everything-is-OK#967, #968): systemd restarts the search service in 3 s and the home worker in 5 s, between
     // two 60 s scrapes, so nothing else sees it (on 2026-11-21 the worker died out of memory at 16:12Z and was
     // back about 5 s later, and no alert named it). The counter is systemd's own NRestarts (Alloy's systemd enable_restarts,
     // deploy/alloy/*.alloy), which counts the restarts its Restart= makes.
-    rule('eiok-unit-restarted', 'Service crashed and restarted', 'sum by (host, name) (increase(node_systemd_service_restart_total{name=~"japharsworld-yt.service|japharsworld-yt-relay.service"}[15m]))', { forM: 0, severity: 'critical', summary: '{{ $labels.name }} on {{ $labels.host }} stopped on its own and systemd started it again, in the 15 minutes before this alert ({{ printf "%.0f" $values.A.Value }} time(s)). Plays and caption jobs it was holding were dropped. Look: `journalctl -u {{ $labels.name }} -n 80` on that host for why it stopped (out of memory, a crash).' }),
+    rule('eiok-unit-restarted', 'Service crashed and restarted', 'sum by (host, name) (increase(node_systemd_service_restart_total{name=~"japharsworld-yt.service|japharsworld-yt-relay.service"}[15m]))', { forM: 0, severity: 'critical', summary: '{{ $labels.name }} on {{ $labels.host }} crashed and was started again. Videos and captions it was handling were dropped, and it can crash again until the cause is found.', look: '`journalctl -u {{ $labels.name }} -n 80` on that host for why it stopped (out of memory, a crash)' }),
     // The worker's memory (Everything-is-OK#967, #968): Alloy sends the production worker's resident and swapped bytes
     // (namedprocess_namegroup_memory_bytes, group relay, deploy/alloy/optiplex.alloy), but no rule reads them yet: the
     // run that crashed peaked at its 1G cap, so a threshold set now could fire the moment it is pushed. The rule comes as
@@ -676,69 +719,71 @@ export function alertRules(dsUid, { critical = false } = {}) {
     // (prod 2026-10-31). An env override of either on the server doesn't move this rule: rebuild with the same numbers.
     ...(() => {
       const at = Math.round(HOUR_CREDITS * HOME_FIRST_PERCENT / 100);
-      return [rule('eiok-spend-rate', `Tunelio spend over ${at} credits an hour`, `sum(increase(eiok_events_total{metric="credits"}[1h])) > ${at}`, { forM: 0, summary: `Over ${at} Tunelio credits were spent in the last hour (${HOME_FIRST_PERCENT} % of the ${HOUR_CREDITS} hour budget): new plays now go home first while home has room, and at ${HOUR_CREDITS} the service stops new paid builds and alerts Discord. Check builds and routes (\`node tools/ops.mjs events --event build_route,spend_cap,spend_budget\`).` })];
+      return [rule('eiok-spend-rate', `Tunelio spend over ${at} credits an hour`, `sum(increase(eiok_events_total{metric="credits"}[1h])) > ${at}`, { forM: 0, summary: `Over ${at} Tunelio credits were spent in the last hour, far more than usual. New plays now use the home relay first; at ${HOUR_CREDITS} an hour, new HD videos stop until spending slows.`, look: '`node tools/ops.mjs events --event build_route,spend_cap,spend_budget`' })];
     })(),
     // The last 3 days' spend per day times the days left, minus the credits left. Days from the poller, which reads
     // TUNELIO_RENEWS_DAY (metrics/poll.js renewalPass): until 2026-10-31 this counted days to the 1st while prod renews on
     // the 17th, so on the 31st it needed a whole balance of spend in a day. Counts prod's spend only, and the balance fell
     // about 27 % faster than that (10-25 to 10-31, cause unverified), so it can fire late.
-    rule('eiok-credits-pace', 'Credits run out before renewal', '(sum(increase(eiok_events_total{metric="credits"}[3d])) / 3) * max(eiok_poll{source="tunelio_plan",metric="days_to_renewal"}) - max(eiok_credits_remaining) > 0', { forM: 60, summary: 'At the last 3 days’ spend, the Tunelio credits run out before the plan renews (TUNELIO_RENEWS_DAY). The pacer moves plays home while home has room; at 0 they go to youtube.com at 360p.' }),
+    rule('eiok-credits-pace', 'Credits run out before renewal', '(sum(increase(eiok_events_total{metric="credits"}[3d])) / 3) * max(eiok_poll{source="tunelio_plan",metric="days_to_renewal"}) - max(eiok_credits_remaining) > 0', { forM: 60, summary: 'At the last 3 days\' pace, the Tunelio credits run out before the plan renews. After that, plays the home relay can\'t take drop to YouTube at 360p.', look: 'the credits panels; TUNELIO_RENEWS_DAY sets the renewal day' }),
     // Inputs the rules above and below need. Without them those rules see no data and stay quiet, which looks like health.
-    rule('eiok-alert-inputs-missing', 'Alert inputs missing', 'absent(eiok_home_today{key="cap_builds"}) or absent(eiok_service_memory_limit_bytes) or absent(eiok_poll{source="tunelio_plan",metric="days_to_renewal"}) or absent(eiok_events_total{metric="cc_outcome",key="none"}) or absent(node_systemd_service_restart_total{host="linode",name="japharsworld-yt.service"}) or absent(node_systemd_service_restart_total{host="optiplex",name="japharsworld-yt-relay.service"}) or absent(eiok_events_total{metric="video_fail",key="captions"}) or absent(eiok_events_total{metric="http_5xx",key="ticket"})', { forM: 30, summary: 'A value that the build cap, service memory, credit pace, captions, crash-restart or server-errors alert needs has been missing for 30 minutes, so that alert is blind. Expected while the search service is down, and for a restart counter while its host is off. Otherwise check japharsworld-yt-exporter (STATS_TOKEN, cgroup) and the metrics poller on the Linode, or, for the restart counters, Alloy on the Linode or the Optiplex (`systemctl status alloy`, `journalctl -u alloy`).' }),
+    rule('eiok-alert-inputs-missing', 'Alert inputs missing', 'absent(eiok_home_today{key="cap_builds"}) or absent(eiok_service_memory_limit_bytes) or absent(eiok_poll{source="tunelio_plan",metric="days_to_renewal"}) or absent(eiok_events_total{metric="cc_outcome",key="none"}) or absent(node_systemd_service_restart_total{host="linode",name="japharsworld-yt.service"}) or absent(node_systemd_service_restart_total{host="optiplex",name="japharsworld-yt-relay.service"}) or absent(eiok_events_total{metric="video_fail",key="captions"}) or absent(eiok_events_total{metric="http_5xx",key="ticket"})', { forM: 30, summary: 'Some numbers other alerts depend on have been missing for 30 minutes, so trouble with crashes, server errors, captions, memory or credits could go unreported. Expected while a server is off.', look: 'japharsworld-yt-exporter (STATS_TOKEN, cgroup) and the metrics poller on the Linode; for the restart counters, Alloy on both hosts (`systemctl status alloy`, `journalctl -u alloy`)' }),
     // tunelio_plan is written mid-pass with no outside call needed (metrics/poll.js renewalPass). The timer is 15 min; the
     // widest gap in 523 passes to 2026-10-31 was 18 min. A pass stuck or failing before it leaves the old value exported, so
     // this sees it, but not a failure after it. A value missing altogether is eiok-alert-inputs-missing's.
-    rule('eiok-poller-stale', 'Metrics poller stale', 'time() - max(eiok_poll_timestamp_seconds{source="tunelio_plan"}) - 3600', { forM: 5, summary: 'No metrics poller pass has reached its Tunelio plan step for over an hour (it runs every 15 minutes): the poller is stopped, stuck or failing early, so world numbers, Tunelio credits and what follows in the pass are stale. A failure later in the pass does not fire this. See `journalctl -u japharsworld-yt-metrics` on the Linode.' }),
+    rule('eiok-poller-stale', 'Metrics poller stale', 'time() - max(eiok_poll_timestamp_seconds{source="tunelio_plan"}) - 3600', { forM: 5, summary: 'The metrics poller on the Linode has not finished its work for over an hour. World numbers and the Tunelio balance are out of date, so the credit warning can\'t be trusted.', look: '`journalctl -u japharsworld-yt-metrics` on the Linode; a failure late in the pass does not fire this' }),
     // Sustained capacity, not spikes (7 days to 2026-10-31: p50 2 %, p95 11 %, p99 32 %, single spikes to 99 %).
-    rule('eiok-linode-cpu', 'Linode CPU over 80 %', '1 - avg(rate(node_cpu_seconds_total{host="linode",mode="idle"}[5m])) > 0.8', { forM: 15, summary: 'The Linode’s CPU has been over 80 % busy for 15 minutes; plays and searches slow down first. No event-loop metric exists. Check `top` there and the Hosts row.' }),
+    rule('eiok-linode-cpu', 'Linode CPU over 80 %', '1 - avg(rate(node_cpu_seconds_total{host="linode",mode="idle"}[5m])) > 0.8', { forM: 15, summary: 'The Linode\'s processor has been over 80 % busy for 15 minutes. Searches and video starts get slow for visitors first.', look: '`top` on the Linode and the Hosts row' }),
     // Anon + swap against the live MemoryMax (metrics/exporter.js). 61 % on 2026-10-31; since the last start swap peaked at
     // 231 MiB, so about 83 % at most if anon (~102 MiB) stood as now then. There is no history to set this from: a judgement.
     // Not an OOM line: swap is unlimited in the unit, so this is an early warning of growth.
     // 80 %, was 90 % (owner, 2026-12-09, Everything-is-OK#981): production sat at 349 of 400 MiB (87 %), mostly in swap
     // and slow to answer, from 12-08 20:00Z until a restart at 12-09 06:04Z, and 90 % never fired.
-    rule('eiok-service-memory', 'Search service memory near its limit', 'sum(eiok_service_memory_bytes{kind=~"anon|swap"}) / max(eiok_service_memory_limit_bytes) > 0.8', { forM: 15, summary: 'The search service’s anon + swap has been over 80 % of MemoryMax for 15 minutes (page cache not counted). An OOM restart drops pins and held plays. See the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart.' }),
+    rule('eiok-service-memory', 'Search service memory near its limit', 'sum(eiok_service_memory_bytes{kind=~"anon|swap"}) / max(eiok_service_memory_limit_bytes) > 0.8', { forM: 15, summary: 'The search service has used over 80 % of its memory limit for 15 minutes. It gets slow, and if it runs out it restarts and drops the videos it is handling.', look: 'the Search service memory panel; `systemctl set-property japharsworld-yt MemoryMax=…` needs no restart' }),
     // Every source in the chain failed (src/search.js) and the visitor saw an error. Two, so that one blip stays quiet; a
     // count, as a ratio means little at about 85 searches a day. None had ever happened by 2026-10-31.
-    rule('eiok-search-502', 'Searches failing (502)', 'sum(increase(eiok_events_total{metric="search_fail",key="502"}[15m])) >= 2', { forM: 0, summary: 'Two or more searches in 15 minutes got 502 youtube_failed: the home relay, the Linode and the Data API all failed. See `node tools/ops.mjs state` and the YouTube refusals panel.' }),
+    rule('eiok-search-502', 'Searches failing (502)', 'sum(increase(eiok_events_total{metric="search_fail",key="502"}[15m])) >= 2', { forM: 0, summary: 'At least two searches failed in the last 15 minutes: the home relay, the Linode and YouTube\'s own API all failed. Those visitors got an error instead of results.', look: '`node tools/ops.mjs state` and the YouTube refusals panel' }),
     // Transfer (owner, 2026-10-24): metrics.db counts from src/net.js; months are Chicago calendar months.
     // The home connection has no ISP data cap (owner, 2026-10-27), so these are only alerts on unusual volume: 100 GB a day
     // (2026-10-27 alone was ~19 GB of home builds) and 2,000 GB a month.
-    rule('eiok-home-egress-day', 'Home sent over 100 GB today', 'max(eiok_transfer_bytes{host="home",period="today"}) > 100e9', { forM: 5, summary: 'The Optiplex has sent over 100 GB today (home relay uploads and everything else on the box). No ISP cap (owner, 10-27): this is unusual volume, not a limit.' }),
-    rule('eiok-home-egress-month', 'Home sent over 2,000 GB this month', 'max(eiok_transfer_bytes{host="home",period="month"}) > 2000e9', { forM: 5, summary: 'The Optiplex has sent over 2,000 GB this month. No ISP cap (owner, 10-27): this is unusual volume, not a limit.' }),
-    rule('eiok-linode-egress-month', 'Linode sent over 700 GB this month', 'max(eiok_transfer_bytes{host="linode",period="month"}) > 700e9', { forM: 5, summary: 'The Linode has sent over 700 GB this month, of its 1 TB transfer (overage about $5 per TB).' }),
+    rule('eiok-home-egress-day', 'Home sent over 100 GB today', 'max(eiok_transfer_bytes{host="home",period="today"}) > 100e9', { forM: 5, summary: 'The Optiplex has sent over 100 GB today, far more than usual. There is no data cap at home, so it costs nothing, but something may be sending in a loop.', look: 'the transfer panels, then the home relay\'s builds' }),
+    rule('eiok-home-egress-month', 'Home sent over 2,000 GB this month', 'max(eiok_transfer_bytes{host="home",period="month"}) > 2000e9', { forM: 5, summary: 'The Optiplex has sent over 2,000 GB this month, far more than usual. There is no data cap at home, so it costs nothing, but something may be sending in a loop.', look: 'the transfer panels' }),
+    rule('eiok-linode-egress-month', 'Linode sent over 700 GB this month', 'max(eiok_transfer_bytes{host="linode",period="month"}) > 700e9', { forM: 5, summary: 'The Linode has sent over 700 GB of its 1 TB for this month. Past 1 TB it costs about $5 per extra TB.', look: 'the transfer panels' }),
     // The Linode's / is 25 GB (47 % used 2026-10-25, the home session files capped at HOME_MAX_GB=8): earlier warnings there.
     // With the home cache full at HOME_MAX_GB=12, / sits at ~76 % (2026-10-27), so the old 70 % warning fired for good;
     // 80 % warns and 88 % is critical (owner, option 1).
-    rule('eiok-linode-disk-80', 'Linode disk 80 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/"} / node_filesystem_size_bytes{host="linode",mountpoint="/"}) > 0.8', { forM: 15, summary: 'The Linode’s / is over 80 % full (a full home cache at HOME_MAX_GB=12 is ~76 %, so something else grew). Check `du -sh /var/lib/japharsworld-yt/*` (home sessions, SQLite) and the journal.' }),
-    rule('eiok-linode-disk-88', 'Linode disk 88 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/"} / node_filesystem_size_bytes{host="linode",mountpoint="/"}) > 0.88', { forM: 15, severity: 'critical', summary: 'The Linode’s / is over 88 % full (a full home cache at HOME_MAX_GB=12 is ~76 %): free space before SQLite writes and home uploads fail. Check `du -sh /var/lib/japharsworld-yt/*` and lower HOME_MAX_GB if the home files grew.' }),
+    rule('eiok-linode-disk-80', 'Linode disk 80 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/"} / node_filesystem_size_bytes{host="linode",mountpoint="/"}) > 0.8', { forM: 15, summary: 'The Linode\'s main disk is over 80 % full. If it fills up, the service can\'t save data and visitors\' plays and searches start to fail.', look: '`du -sh /var/lib/japharsworld-yt/*` and the journal' }),
+    rule('eiok-linode-disk-88', 'Linode disk 88 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/"} / node_filesystem_size_bytes{host="linode",mountpoint="/"}) > 0.88', { forM: 15, severity: 'critical', summary: 'The Linode\'s main disk is over 88 % full. Free space now: once it is full, the service can\'t save data and visitors\' plays and searches fail.', look: '`du -sh /var/lib/japharsworld-yt/*` and the journal' }),
     // Since 2026-10-30 the home store has its own 100 GB volume (eiok-home, claude/play-latency.md), which the / rules
     // above don't see. HOME_MAX_GB=80 of ~98 GB is ~82 %, sessions in play can pass it, and HOME_FREE_FLOOR_GB (3)
     // stops builds before the last 3 %, so 92 % means the floor is being leaned on.
-    rule('eiok-linode-home-92', 'Linode home volume 92 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/var/lib/japharsworld-yt/home"} / node_filesystem_size_bytes{host="linode",mountpoint="/var/lib/japharsworld-yt/home"}) > 0.92', { forM: 15, summary: 'The Linode’s home volume (/var/lib/japharsworld-yt/home, 100 GB) is over 92 % full: long plays are being refused at home (home_no_room) or stopped. Check `df -h /var/lib/japharsworld-yt/home` and the home sessions (`node tools/ops.mjs state`); lower HOME_MAX_GB or grow the volume.' }),
+    rule('eiok-linode-home-92', 'Linode home volume 92 % full', 'max(1 - node_filesystem_avail_bytes{host="linode",mountpoint="/var/lib/japharsworld-yt/home"} / node_filesystem_size_bytes{host="linode",mountpoint="/var/lib/japharsworld-yt/home"}) > 0.92', { forM: 15, summary: 'The Linode\'s disk for home relay videos is over 92 % full. Long videos are being turned away there and cost Tunelio credits or drop to YouTube at 360p.', look: '`df -h /var/lib/japharsworld-yt/home`, the home sessions (`node tools/ops.mjs state`); lower HOME_MAX_GB or grow the volume' }),
     // Linode security (owner, 2026-10-26): metrics/security.js counts every minute, over the last 10 minutes. Each
     // expression is positive when it fires (the condition is > 0).
-    rule('eiok-ssh-unknown-login', 'SSH login from an unknown address', 'max(eiok_ssh_accepted_10m{host="linode",source="unknown"})', { forM: 0, severity: 'critical', summary: 'SECURITY: an SSH login on the Linode from an address not in SSH_KNOWN_SOURCES. Check `journalctl -t sshd -t sshd-session` there now.' }),
+    rule('eiok-ssh-unknown-login', 'SSH login from an unknown address', 'max(eiok_ssh_accepted_10m{host="linode",source="unknown"})', { forM: 0, severity: 'critical', summary: 'SECURITY: someone logged in to the Linode over SSH from an address we don\'t know. If it wasn\'t you, they have control of the server: check now.', look: '`journalctl -t sshd -t sshd-session` on the Linode; known addresses are SSH_KNOWN_SOURCES' }),
     // onError KeepLast (owner, 2026-12-23): Grafana Cloud's own query failed twice for a minute (HTTP 500 "no reservation is
     // open with this ID", 2026-12-09 19:35Z and 12-22 07:56Z) and each looked like a critical security alert with nothing
     // changed. The expression looks back 15 minutes, so a real change still fires at the next good read. A general Grafana
     // failure still alerts through the other rules, which keep Error; one that hit only this rule for over 15 minutes would not.
-    rule('eiok-security-change', 'Linode keys, sshd or ufw changed', 'max by (item) (changes(eiok_security_hash{host="linode"}[15m]))', { forM: 0, severity: 'critical', onError: 'KeepLast', summary: 'SECURITY: {{ $labels.item }} changed on the Linode (an authorized_keys file, the sshd auth settings or the ufw rules). Fine if it was planned; otherwise check it now.' }),
-    rule('eiok-sshd-not-hardened', 'Linode sshd hardening off', '1 - min(eiok_sshd_hardened{host="linode"})', { forM: 0, severity: 'critical', summary: 'SECURITY: sshd -T on the Linode allows password or keyboard-interactive login, or root by password.' }),
-    rule('eiok-ssh-failed-spike', 'SSH failed attempts spike', 'sum(eiok_ssh_failed_10m{host="linode"}) > 20', { forM: 0, summary: 'Over 20 failed SSH attempts on the Linode in 10 minutes, though port 22 takes only the owner’s address. Check the Linode firewall and fail2ban.' }),
-    rule('eiok-linode-unit-down', 'Linode ssh/fail2ban/alloy not active', '1 - max by (name) (node_systemd_unit_state{host="linode",name=~"(ssh|fail2ban|alloy).service",state="active"})', { forM: 5, summary: '{{ $labels.name }} is not active on the Linode.' }),
-    rule('eiok-security-stale', 'Linode security counters stale', 'time() - max(eiok_security_updated_seconds{host="linode"}) - 600', { forM: 5, noData: 'Alerting', summary: 'metrics/security.js has not written its counters for 10 minutes (japharsworld-yt-security.timer on the Linode), so the security alerts are blind.' }),
+    rule('eiok-security-change', 'Linode keys, sshd or ufw changed', 'max by (item) (changes(eiok_security_hash{host="linode"}[15m]))', { forM: 0, severity: 'critical', onError: 'KeepLast', summary: 'SECURITY: {{ $labels.item }} changed on the Linode (login keys, SSH settings or firewall rules). Fine if you planned it; if not, someone may be opening a way in: check now.', look: 'keys_* is an authorized_keys file, sshd_auth the sshd auth settings, ufw the firewall rules' }),
+    rule('eiok-sshd-not-hardened', 'Linode sshd hardening off', '1 - min(eiok_sshd_hardened{host="linode"})', { forM: 0, severity: 'critical', summary: 'SECURITY: the Linode accepts SSH logins with a password again. Anyone who can reach it could guess their way in; only keys should work.', look: '`sshd -T` on the Linode (password, keyboard-interactive, root by password)' }),
+    rule('eiok-ssh-failed-spike', 'SSH failed attempts spike', 'sum(eiok_ssh_failed_10m{host="linode"}) > 20', { forM: 0, summary: 'Over 20 failed SSH logins on the Linode in 10 minutes, though the firewall should let only your address try. The firewall may be open, or one of our own machines has a wrong key.', look: 'the Linode firewall and fail2ban' }),
+    rule('eiok-linode-unit-down', 'Linode ssh/fail2ban/alloy not active', '1 - max by (name) (node_systemd_unit_state{host="linode",name=~"(ssh|fail2ban|alloy).service",state="active"})', { forM: 5, summary: '{{ $labels.name }} has stopped on the Linode. We need ssh to get in, fail2ban to block login attacks and alloy for the metrics behind these alerts.', look: '`systemctl status {{ $labels.name }}` on the Linode' }),
+    rule('eiok-security-stale', 'Linode security counters stale', 'time() - max(eiok_security_updated_seconds{host="linode"}) - 600', { forM: 5, noData: 'Alerting', summary: 'The Linode\'s security check has not run for 10 minutes. Until it does, an unknown login or a changed key would raise no alert.', look: 'metrics/security.js, japharsworld-yt-security.timer on the Linode' }),
     // The Tester tab's problem reports (world #353, 2026-10-29), one alert per kind, so the coordinator's watcher hears of
     // them while its session is open. Resync and autoresync (every visitor's) only count: as alerts they would be noise.
     // It posts to the warning channel (owner, 2026-10-29: fine there for now). Its own channel later: a third contact
     // point from its own webhook env var, pushed like DISCORD_CRITICAL_WEBHOOK's, and this rule's receiver set to it.
-    rule('eiok-tester-report', 'Tester video report', 'sum by (kind) (increase(eiok_video_report_total{kind=~"frozen|stutter|sync|sound|load|quality"}[15m]))', { forM: 0, summary: 'A tester reported "{{ $labels.kind }}" from the world in the last 15 minutes. The play behind it: `node tools/ops.mjs events --event video_report`.' }),
-    rule('eiok-tunelio-reopen-fail', 'Tunelio open or reopen failed', 'sum(increase(eiok_tunelio_probe_reopen_fail_total[6h])) + sum(increase(eiok_tunelio_probe_open_fail_total[6h]))', { forM: 0, summary: 'In the last 6 hours the speed probe could not resume a cut Tunelio link at the byte reached, or could not open one at all (three tries): a reset would then be a visible freeze for players, and a failed open can mean Tunelio stopped honouring Range. The cause can be the Linode\'s own network, because any fetch error counts, not only an answer from Tunelio. The details: `node tools/ops.mjs events --event tunelio_drop_open,tunelio_drop_cut,tunelio_drop_reopen,tunelio_drop`.' }),
+    rule('eiok-tester-report', 'Tester video report', 'sum by (kind) (increase(eiok_video_report_total{kind=~"frozen|stutter|sync|sound|load|quality"}[15m]))', { forM: 0, summary: 'A tester pressed "{{ $labels.kind }}" in the world in the last 15 minutes: something was wrong with the video they were watching.', look: '`node tools/ops.mjs events --event video_report` has the play behind it' }),
+    rule('eiok-tunelio-reopen-fail', 'Tunelio open or reopen failed', 'sum(increase(eiok_tunelio_probe_reopen_fail_total[6h])) + sum(increase(eiok_tunelio_probe_open_fail_total[6h]))', { forM: 0, summary: 'A test video from Tunelio could not be opened, or not picked up again after a cut, in the last 6 hours. For visitors that is a frozen video. The Linode\'s own network can also cause it.', look: '`node tools/ops.mjs events --event tunelio_drop_open,tunelio_drop_cut,tunelio_drop_reopen,tunelio_drop`' }),
     // World #274: over 30 % of 5 or more visitor plays in 3 h failed. "left" counts as a play, not as a failure.
-    rule('eiok-play-failures', 'Many plays failing for visitors', '(sum(increase(eiok_play_outcome_total{who="visitor",outcome=~"e.*|timeout|after"}[3h])) / sum(increase(eiok_play_outcome_total{who="visitor"}[3h])) - 0.3) and sum(increase(eiok_play_outcome_total{who="visitor"}[3h])) >= 5', { forM: 0, summary: 'Over 30 % of visitors\' plays failed in the last 3 hours. By class and plan: the "What visitors saw" row, or eiok_play_outcome_total.' }),
+    // At least 3 failures (Everything-is-OK#1051): 2 of 5 fired twice on one or two bad links (12-21 and 12-27). Replayed over
+    // 2026-12-13 to 12-27, of three firings only 12-25 01:18Z (3 of 7) is left.
+    rule('eiok-play-failures', 'Many plays failing for visitors', '(sum(increase(eiok_play_outcome_total{who="visitor",outcome=~"e.*|timeout|after"}[3h])) / sum(increase(eiok_play_outcome_total{who="visitor"}[3h])) - 0.3) and sum(increase(eiok_play_outcome_total{who="visitor"}[3h])) >= 5 and sum(increase(eiok_play_outcome_total{who="visitor",outcome=~"e.*|timeout|after"}[3h])) >= 3', { forM: 0, summary: 'Over 30 % of visitors\' video plays failed in the last 3 hours (at least 3 of them). People in the world are picking videos that don\'t start.', look: 'the "What visitors saw" row, by class and plan' }),
     // The daily S3 backup (metrics/backup.js, Everything-is-OK#585) runs at 01:30 Chicago: over 30 h since a day landed
     // means a night was missed. No data (backups not set up) is OK.
-    rule('eiok-backup-missing', 'Daily backup missing', 'time() - max(eiok_backup_last_success_timestamp_seconds) - 30 * 3600', { forM: 60, summary: 'No day has reached the S3 backup for over 30 hours (it runs at 01:30 Chicago and catches up to 3 missed days). See `journalctl -u japharsworld-yt-backup` on the Linode.' }),
-    rule('eiok-disk-low', 'Disk almost full', 'max by (host) (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) > 0.9', { forM: 15, summary: 'Under 10 % free on / of {{ $labels.host }}.' }),
+    rule('eiok-backup-missing', 'Daily backup missing', 'time() - max(eiok_backup_last_success_timestamp_seconds) - 30 * 3600', { forM: 60, summary: 'The daily backup has not worked for over 30 hours. If the Linode were lost now, the usage history since the last good backup would be gone.', look: '`journalctl -u japharsworld-yt-backup` on the Linode (01:30 Chicago, catches up 3 missed days)' }),
+    rule('eiok-disk-low', 'Disk almost full', 'max by (host) (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) > 0.9', { forM: 15, summary: 'The main disk on {{ $labels.host }} is over 90 % full. When it is full, the services on it can\'t save data and start to fail.', look: '`df -h` and `du` on that host' }),
   ]);
 }
 
@@ -770,6 +815,9 @@ async function promSource() {
   }
 }
 
+// Which optional channels have a webhook here.
+const channelsSet = () => ({ critical: Boolean(env.DISCORD_CRITICAL_WEBHOOK), security: Boolean(env.SECURITY_AUDIT_DISCORD_WEBHOOK) });
+
 async function push() {
   const prom = await promSource();
   try { await api('/api/folders', { method: 'POST', body: FOLDER }); } catch (err) { if (err.status !== 409 && err.status !== 412) throw err; }
@@ -778,26 +826,18 @@ async function push() {
   await api('/api/dashboards/db', { method: 'POST', body: { dashboard: tonight(), folderUid: FOLDER.uid, overwrite: true, message: 'tools/grafana.mjs push' } });
   console.log(`dashboard: ${env.GRAFANA_URL.replace(/\/$/, '')}/d/${TONIGHT_UID}`);
 
-  if (env.GRAFANA_DISCORD_WEBHOOK) {
-    const points = await api('/api/v1/provisioning/contact-points');
-    const cp = contactPoint(env.GRAFANA_DISCORD_WEBHOOK, env.GRAFANA_DISCORD_MENTION);
-    const existing = points.find((c) => c.name === RECEIVER);
-    if (existing) await api(`/api/v1/provisioning/contact-points/${existing.uid}`, { method: 'PUT', body: { ...cp, uid: existing.uid } });
-    else await api('/api/v1/provisioning/contact-points', { method: 'POST', body: cp });
-    console.log(`contact point: ${RECEIVER}`);
-  } else if (!(await api('/api/v1/provisioning/contact-points')).some((c) => c.name === RECEIVER)) {
+  // Contact points first: Grafana refuses a rule that names a missing one.
+  const points = await api('/api/v1/provisioning/contact-points');
+  if (!env.GRAFANA_DISCORD_WEBHOOK && !points.some((c) => c.name === RECEIVER)) {
     throw new Error('set GRAFANA_DISCORD_WEBHOOK the first time (the alert rules send to it)');
   }
-  const critical = Boolean(env.DISCORD_CRITICAL_WEBHOOK);
-  if (critical) {
-    const points = await api('/api/v1/provisioning/contact-points');
-    const cp = contactPoint(env.DISCORD_CRITICAL_WEBHOOK, env.GRAFANA_DISCORD_MENTION, CRITICAL_RECEIVER);
-    const existing = points.find((c) => c.name === CRITICAL_RECEIVER);
+  for (const cp of contactPoints()) {
+    const existing = points.find((c) => c.name === cp.name);
     if (existing) await api(`/api/v1/provisioning/contact-points/${existing.uid}`, { method: 'PUT', body: { ...cp, uid: existing.uid } });
     else await api('/api/v1/provisioning/contact-points', { method: 'POST', body: cp });
-    console.log(`contact point: ${CRITICAL_RECEIVER}`);
+    console.log(`contact point: ${cp.name}`);
   }
-  for (const r of alertRules(prom.uid, { critical })) {
+  for (const r of alertRules(prom.uid, channelsSet())) {
     try { await api(`/api/v1/provisioning/alert-rules/${r.uid}`, { method: 'PUT', body: r }); } catch (err) {
       if (err.status !== 404) throw err;
       await api('/api/v1/provisioning/alert-rules', { method: 'POST', body: r });
@@ -810,16 +850,16 @@ async function push() {
   }
 }
 // Rule uids no longer defined (2026-10-27: the 70 % Linode disk warning became 80 %, the 80 % critical 88 %;
-// 2026-10-29: the mass Channels outage warning is the monitor's alone, outage_watch, once a day at most).
+// 2026-10-29: the mass Channels outage warning became the monitor's own; since 2026-12-27 it is eiok-channels-down).
 export const RETIRED_RULES = ['eiok-linode-disk-70', 'eiok-channels-mass-down'];
 
 // One alert rule, alone: a PUT by uid (a POST if Grafana doesn't have it yet), then a read-back with its state. For a
 // rule change that must not touch the dashboards or the other rules (2026-11-03: eiok-spend-rate, pushed with a release).
 // `call` is the API (injectable for tests); dryRun returns the request without calling it at all.
-export async function pushRule(uid, { dryRun = false, call = api, dsUid = null, critical = Boolean(env.DISCORD_CRITICAL_WEBHOOK) } = {}) {
+export async function pushRule(uid, { dryRun = false, call = api, dsUid = null, critical = channelsSet().critical, security = channelsSet().security } = {}) {
   if (!uid) throw new Error('usage: node tools/grafana.mjs push-rule <uid> [--dry-run]');
   const ds = dsUid ?? (dryRun ? '${ds}' : (await promSourceVia(call)).uid);
-  const rule = alertRules(ds, { critical }).find((r) => r.uid === uid);
+  const rule = alertRules(ds, { critical, security }).find((r) => r.uid === uid);
   if (!rule) throw new Error(`no alert rule ${uid} in tools/grafana.mjs`);
   const request = { method: 'PUT', path: `/api/v1/provisioning/alert-rules/${uid}`, body: rule };
   if (dryRun) return { dryRun: true, request };
@@ -831,6 +871,7 @@ export async function pushRule(uid, { dryRun = false, call = api, dsUid = null, 
   const groups = (await call('/api/prometheus/grafana/api/v1/rules'))?.data?.groups ?? [];
   const live = groups.flatMap((g) => g.rules ?? []).find((r) => r.uid === uid || r.name === rule.title);
   return { uid: back?.uid, title: back?.title, expr: back?.data?.[0]?.model?.expr, receiver: back?.notification_settings?.receiver,
+    keepFiringFor: back?.keep_firing_for, repeatInterval: back?.notification_settings?.repeat_interval,
     state: live?.state ?? null, health: live?.health ?? null, lastEvaluation: live?.lastEvaluation ?? null };
 }
 
@@ -863,7 +904,7 @@ if (cmd === 'build') {
   mkdirSync('grafana', { recursive: true });
   writeFileSync('grafana/dashboard.json', `${JSON.stringify(dashboard(), null, 1)}\n`);
   writeFileSync('grafana/tonight.json', `${JSON.stringify(tonight(), null, 1)}\n`);
-  writeFileSync('grafana/alert-rules.json', `${JSON.stringify(alertRules('${ds}', { critical: true }), null, 1)}\n`);
+  writeFileSync('grafana/alert-rules.json', `${JSON.stringify(alertRules('${ds}', { critical: true, security: true }), null, 1)}\n`);
   console.log('wrote grafana/dashboard.json, grafana/tonight.json, grafana/alert-rules.json');
 } else if (cmd === 'push') {
   const refused = fullPushRefusal(process.argv.slice(3));

@@ -26,11 +26,11 @@ test('every dashboard query and alert rule excludes staging', () => {
 
 // The owner is pinged on firing critical alerts only (2026-10-26); the ID comes from the local .env.
 test('contact point: the mention only with an ID, only for firing critical alerts', () => {
-  assert.equal(contactPoint('https://hook', undefined).settings.message, undefined, 'no ID: Grafana\'s default text');
+  assert.equal(contactPoint('https://hook', undefined).settings.message, grafana.MESSAGE, 'no ID: the same text without the mention');
   const m = contactPoint('https://hook', '123456789012').settings.message;
   assert.match(m, /range \.Alerts\.Firing/);
   assert.match(m, /eq \.Labels\.severity "critical"/);
-  assert.match(m, /\{\{ if \$critical \}\}<@123456789012> \{\{ end \}\}\{\{ template "default\.message" \. \}\}$/);
+  assert.ok(m.endsWith(`{{ if $critical }}<@123456789012> {{ end }}${grafana.MESSAGE}`), 'the mention first, then the message');
   assert.throws(() => contactPoint('https://hook', '<@123>'), /user ID/);
   // The search service being down wakes the triage and the mention (owner, 2026-10-26).
   const sev = Object.fromEntries(alertRules('ds').map((r) => [r.uid, r.labels.severity]));
@@ -60,8 +60,8 @@ test('alert rules: critical ones go to the critical contact point when it is set
     assert.equal(split[uid], 'Everything is OK Discord critical', uid);
   }
   assert.equal(split['eiok-linode-disk-80'], 'Everything is OK Discord');
-  // The owner's answer (#246): the 7-day domain alert is a plain warning (no ping, no triage). The mass Channels
-  // outage is the monitor's own warning since 2026-10-29 (outage_watch), so Grafana no longer has that rule.
+  // The owner's answer (#246): the 7-day domain alert is a plain warning (no ping, no triage). The Channels outage is
+  // eiok-channels-down since 2026-12-27, under a new uid; the old rule stays retired.
   const sev = Object.fromEntries(alertRules('ds').map((r) => [r.uid, r.labels.severity]));
   assert.equal(sev['eiok-channels-mass-down'], undefined);
   assert.equal(sev['eiok-domain-expiry-urgent'], 'warning');
@@ -81,7 +81,8 @@ test('alert rules: every expression is positive when it fires (no trailing < or 
     const expr = r.data[0].model.expr;
     assert.doesNotMatch(expr, /(<=?|==)\s*-?[\d.e]+\s*$/, `${r.uid}: ${expr}`);
     assert.equal(r.data[1].model.conditions[0].evaluator.type, 'gt');
-    assert.deepEqual(r.data[1].model.conditions[0].evaluator.params, [0]);
+    // eiok-channels-down compares its plain count, so that the summary and the firing test read the same number.
+    assert.deepEqual(r.data[1].model.conditions[0].evaluator.params, [r.uid === 'eiok-channels-down' ? 4 : 0], r.uid);
     // With noData = Alerting a filter ("> 600") empties the result when healthy, and the rule fires then
     // (2026-10-26: "security counters stale" fired while they were 60 s old). The value itself must carry it.
     if (r.noDataState === 'Alerting') assert.doesNotMatch(expr, /(>=?|<=?|==|!=)\s*-?[\d.e*\s]+$/, `${r.uid}: ${expr}`);
@@ -101,6 +102,77 @@ test('alert rules: capacity rules are ratios of reported limits, and the credit 
   assert.match(expr['eiok-linode-cpu'], /host="linode",mode="idle"/);
   assert.match(expr['eiok-search-502'], /metric="search_fail",key="502"/);
   for (const need of ['key="cap_builds"', 'eiok_service_memory_limit_bytes', 'metric="days_to_renewal"']) assert.ok(expr['eiok-alert-inputs-missing'].includes(need), need);
+});
+
+// Owner, 2026-12-27: "Alerts are very noisy there's a lot of text. I want to know what's down and why it matters."
+test('compact alerts: the message has the mark, the title and the summary, and no values, labels or links', () => {
+  const { settings } = contactPoint('https://hook', '123456789012');
+  assert.doesNotMatch(settings.message, /default\.message|__text|\.Values|ValueString|GeneratorURL|SilenceURL|DashboardURL|PanelURL|SortedPairs|https?:/);
+  assert.deepEqual([...new Set([...settings.message.matchAll(/\.Labels\.(\w+)/g)].map((m) => m[1]))].sort(), ['alertname', 'rulename', 'severity']);
+  assert.match(settings.message, /🔴 \*\*\{\{ \$t \}\}\*\*/);
+  assert.match(settings.message, /🟢 \*\*\{\{ \$t \}\}\*\*: back to normal after /);
+  assert.match(settings.message, /and \{\{ len \(slice \.Alerts\.Firing 5\) \}\} more/, 'the cap is said');
+  assert.match(settings.message, /DatasourceError/, 'a failed query is not told as the outage itself');
+  // Grafana's notifier always adds an embed; its title would otherwise repeat the alert, the folder and the labels.
+  assert.equal(settings.title, 'Open in Grafana');
+  assert.equal(settings.use_embed_description, undefined, 'the text in the embed would stop the ping');
+});
+
+test('compact alerts: every summary is short and plain, and what to look at is kept apart', () => {
+  const rules = alertRules('ds');
+  assert.equal(rules.length, 50);
+  for (const r of rules) {
+    const { summary, look } = r.annotations;
+    // As it reads: one side of the only if/else, about 12 characters for each value.
+    const text = summary.replace(/\{\{ if .*?\{\{ end \}\}/, 'yt.japharsworld.com').replace(/\{\{.*?\}\}/g, 'x'.repeat(12));
+    assert.ok(text.length <= 200, `${r.uid}: ${text.length} characters`);
+    assert.doesNotMatch(text, /`|eiok_|ops\.mjs|journalctl|\b(panel|dashboard|row)\b|[A-Z]+_[A-Z]+|https?:|owner/i, r.uid);
+    assert.match(text, /[.]$/, r.uid);
+    assert.ok(look, `${r.uid}: where to look`);
+  }
+  // These say what kind of alert it is in the first word.
+  for (const r of rules) assert.equal(r.annotations.summary.startsWith('SECURITY: '), ['eiok-ssh-unknown-login', 'eiok-security-change', 'eiok-sshd-not-hardened'].includes(r.uid), r.uid);
+  // The label that says which one it is stays in the text.
+  const by = Object.fromEntries(rules.map((r) => [r.uid, r.annotations.summary]));
+  for (const [uid, label] of [['eiok-security-change', 'item'], ['eiok-unit-restarted', 'name'], ['eiok-unit-restarted', 'host'], ['eiok-linode-unit-down', 'name'], ['eiok-disk-low', 'host'],
+    ['eiok-tester-report', 'kind'], ['eiok-server-errors', 'key'], ['eiok-cert-expiry', 'job'], ['eiok-domain-expiry', 'source'], ['eiok-domain-expiry-critical', 'source']]) assert.ok(by[uid].includes(`$labels.${label}`), `${uid} ${label}`);
+});
+
+test('security channel: the three security rules go there when it is set, still critical; without it nothing moves', () => {
+  const three = ['eiok-ssh-unknown-login', 'eiok-security-change', 'eiok-sshd-not-hardened'];
+  const to = (o) => Object.fromEntries(alertRules('ds', o).map((r) => [r.uid, r.notification_settings.receiver]));
+  const without = to({ critical: true }), withIt = to({ critical: true, security: true });
+  assert.deepEqual(Object.keys(withIt).filter((u) => withIt[u] !== without[u]).sort(), [...three].sort());
+  for (const uid of three) {
+    assert.equal(withIt[uid], 'Everything is OK Discord security', uid);
+    assert.equal(without[uid], 'Everything is OK Discord critical', uid);
+    assert.equal(to({ security: true })[uid], 'Everything is OK Discord security', `${uid} without a critical channel`);
+    assert.equal(alertRules('ds', { security: true }).find((r) => r.uid === uid).labels.severity, 'critical', uid);
+  }
+  const points = grafana.contactPoints({ GRAFANA_DISCORD_WEBHOOK: 'https://a', DISCORD_CRITICAL_WEBHOOK: 'https://b', SECURITY_AUDIT_DISCORD_WEBHOOK: 'https://c', GRAFANA_DISCORD_MENTION: '123456789012' });
+  assert.deepEqual(points.map((p) => [p.name, p.settings.url]), [['Everything is OK Discord', 'https://a'], ['Everything is OK Discord critical', 'https://b'], ['Everything is OK Discord security', 'https://c']]);
+  for (const p of points) assert.match(p.settings.message, /<@123456789012>/, `${p.name} pings on critical`);
+  assert.deepEqual(grafana.contactPoints({ GRAFANA_DISCORD_WEBHOOK: 'https://a' }).map((p) => p.name), ['Everything is OK Discord']);
+});
+
+// Owner, 2026-12-27: 5 or more channels down starts a research session, which matches this uid, and "can cool down for 24
+// hours at least".
+test('eiok-channels-down: the dashboard\'s count, 5 or more for 30 minutes, held and repeated at most daily', () => {
+  const r = alertRules('ds').find((x) => x.uid === 'eiok-channels-down');
+  assert.ok(r, 'the rule exists');
+  const tiles = [];
+  const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.title === 'Channels hidden') tiles.push(o); Object.values(o).forEach(walk); } };
+  walk(dashboard());
+  assert.equal(r.data[0].model.expr, tiles[0].targets[0].expr, 'counts what the "Channels hidden" stat shows: no spares, retired or owner-hidden slots');
+  assert.deepEqual(r.data[1].model.conditions[0].evaluator, { type: 'gt', params: [4] });
+  assert.equal(r.for, '30m');
+  assert.equal(r.labels.severity, 'warning');
+  assert.equal(r.keep_firing_for, '24h');
+  assert.equal(r.notification_settings.repeat_interval, '24h');
+  assert.match(r.title, /5 or more/);
+  assert.match(r.annotations.summary, /^\{\{ printf "%\.0f" \$values\.A\.Value \}\} Channels /, 'says how many');
+  const others = alertRules('ds').filter((x) => x.uid !== r.uid);
+  assert.ok(others.every((x) => !('keep_firing_for' in x) && !('repeat_interval' in x.notification_settings)), 'only this rule');
 });
 
 // World #248: the "Tonight" board, its own dashboard, soft colours, counts only.

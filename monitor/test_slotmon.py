@@ -95,42 +95,32 @@ class Base(unittest.TestCase):
 
 
 class Tests(Base):
-    def test_a_mass_outage_alerts_once_without_a_ping(self):
-        # Owner, 2026-10-26: one outage or flash fail is the monitor's own; MASS_DOWN shown slots out at once alert,
-        # with no mention (#246).
-        with mock.patch.object(config, "MASS_DOWN", 2):
-            self.api.world["CAMCAMCAM01"] = st("CAMCAMCAM01", "ended")
-            self.check()
-            core.outage_watch(self.con, OVERRIDES)
-            self.assertTrue(self.slot("cam")["auto_hidden"])
-            self.assertEqual(self.mentions, [], "one slot down: no ping")
-            self.con.execute("UPDATE slots SET auto_hidden=1, auto_reason='flash fail' WHERE key='radio'")
-            self.con.execute("UPDATE slots SET auto_hidden=1, auto_reason='down' WHERE key='spare'")  # baked hidden: not counted
-            core.outage_watch(self.con, OVERRIDES)
-            self.assertEqual(self.alerts[-1], ("urgent", "2 channels down or hidden at once"))
-            self.assertEqual(self.mentions, [], "no ping (#246)")
-            n = len(self.alerts)
-            self.con.execute("UPDATE slots SET auto_hidden=0, auto_reason=NULL WHERE key='radio'")
-            core.outage_watch(self.con, OVERRIDES)
-            self.assertEqual(len(self.alerts), n, "no all-clear (owner, 2026-10-29: the warning and the daily summary only)")
+    def test_many_channels_out_send_nothing_from_the_monitor(self):
+        # Owner, 2026-12-27: Grafana's eiok-channels-down says it (5 or more hidden), so the monitor must not say it again.
+        self.api.world = {v: st(v, "ended") for v in ("OLDOLDOLD01", "CAMCAMCAM01", "NOISENOISE1")}
+        with mock.patch.object(core, "load_slots", lambda: SLOTS), mock.patch.object(core, "load_overrides", lambda: OVERRIDES), \
+                mock.patch.dict(os.environ, {"MASS_DOWN": "2"}), mock.patch.object(config, "MASS_DOWN", 2, create=True), \
+                mock.patch.object(core, "maybe_daily"), mock.patch.object(core, "publish_pass"):
+            core.run(self.con)
+        self.assertEqual(sum(self.slot(k)["auto_hidden"] for k in ("radio", "cam", "noise")), 3)
+        self.assertEqual(self.alerts, [])
 
-    def test_a_mass_outage_warns_at_most_once_in_24_hours(self):
-        # Owner, 2026-10-29: the real dedupe, not the mock: a second outage within 24 h sends nothing, one after it does.
-        sent = []
-        with mock.patch.object(config, "MASS_DOWN", 2), mock.patch.object(discord, "send", self.p[0].temp_original), \
-                mock.patch.object(config, "DISCORD_WEBHOOK", "https://example/hook"), \
-                mock.patch.object(discord, "http", lambda url, data=None, **k: sent.append(json.loads(data)["embeds"][0]["title"])):
-            self.con.execute("UPDATE slots SET auto_hidden=1, auto_reason='down' WHERE key IN ('radio','cam')")
-            core.outage_watch(self.con, OVERRIDES)
-            core.outage_watch(self.con, OVERRIDES)
-            self.con.execute("UPDATE slots SET auto_hidden=0, auto_reason=NULL")
-            core.outage_watch(self.con, OVERRIDES)
-            self.con.execute("UPDATE slots SET auto_hidden=1, auto_reason='down' WHERE key IN ('radio','cam')")
-            core.outage_watch(self.con, OVERRIDES)
-            self.assertEqual(sent, ["2 channels down or hidden at once"], "once, and not again after a recovery the same day")
-            db.set_meta(self.con, "alert:mass-down", time.time() - 25 * H)
-            core.outage_watch(self.con, OVERRIDES)
-            self.assertEqual(len(sent), 2, "again after 24 h")
+    def test_the_daily_summary_is_off_by_default_and_the_stalled_warning_is_not(self):
+        # Owner, 2026-12-27: "The daily summaries are noise I never read them."
+        self.con.execute("INSERT INTO jobs(created,video_id,slot_key,reason) VALUES(?,?,?,?)", (time.time() - 40 * H, "CAMCAMCAM01", "cam", "daily"))
+        core.summary(self.con, self.api, OVERRIDES, 0)
+        self.assertEqual([t for _, t in self.alerts], ["Flash checks are stalled"])
+        self.assertIn("Daily summary", [t for _, t in self.notes], "still in the journal")
+        self.alerts.clear()
+        with mock.patch.object(config, "DAILY_SUMMARY", True):
+            core.summary(self.con, self.api, OVERRIDES, 0)
+        self.assertEqual([t for _, t in self.alerts], ["Daily summary", "Flash checks are stalled"])
+
+    def test_a_flash_fail_message_has_no_region_list(self):
+        self.check()
+        self.result(next(j for j in self.jobs() if j["slot_key"] == "radio"), verdict="fail", fps=7)
+        self.assertEqual([t for _, t in self.alerts], ["FLASH FAIL: Sleep radio"])
+        self.assertIn("7 times/s** (limit 3). Hidden at once", self.bodies[-1])
 
     def test_replacements_send_no_message_and_go_in_the_daily_summary(self):
         # Owner, 2026-10-29: no Discord message per channel event; the daily summary has the count, the channels and
@@ -155,7 +145,8 @@ class Tests(Base):
             self.assertTrue(any(t.startswith(want) for t in titles), want)
         config.DAILY_HOUR_UTC = 0
         self.con.execute("UPDATE jobs SET done=1")
-        core.maybe_daily(self.con, self.api, OVERRIDES)
+        with mock.patch.object(config, "DAILY_SUMMARY", True):
+            core.maybe_daily(self.con, self.api, OVERRIDES)
         self.assertEqual([t for _, t in self.alerts], ["Daily summary"])
         lines = bodies[-1].split("\n")
         self.assertIn("Replacements (24 h): 1: Sleep radio", lines)
@@ -205,7 +196,7 @@ class Tests(Base):
         with mock.patch.object(config, "DISCORD_WEBHOOK", "https://hook"), mock.patch.object(config, "DISCORD_MENTION", "<@123456789012>"), \
                 mock.patch.object(discord, "http", lambda url, data=None, **k: sent.append(json.loads(data))):
             real_send(self.con, "FLASH FAIL: x @everyone", "b", "urgent")
-            real_send(self.con, "8 channels down or hidden at once", "b", "urgent", mention=True)
+            real_send(self.con, "Something critical", "b", "urgent", mention=True)
         self.assertNotIn("content", sent[0], "an urgent alert alone pings nobody")
         self.assertEqual(sent[0]["allowed_mentions"], {"parse": []})
         self.assertEqual(sent[1]["content"], "<@123456789012>")
@@ -220,18 +211,13 @@ class Tests(Base):
         urls = []
         real_send = self.p[0].temp_original
         with mock.patch.object(config, "DISCORD_WEBHOOK", "https://usual"),                 mock.patch.object(discord, "http", lambda url, data=None, **k: urls.append(url)):
-            real_send(self.con, "8 channels down or hidden at once", "b", "urgent", mention=True)
+            real_send(self.con, "Something critical", "b", "urgent", mention=True)
             with mock.patch.object(config, "DISCORD_CRITICAL_WEBHOOK", "https://critical"):
-                real_send(self.con, "8 channels down or hidden at once", "b", "urgent", mention=True)
+                real_send(self.con, "Something critical", "b", "urgent", mention=True)
                 real_send(self.con, "Stream down: x", "b", "urgent")
                 real_send(self.con, "Channels back", "b", "good", critical=True)
         self.assertEqual(urls, ["https://usual", "https://critical", "https://usual", "https://critical"])
 
-    def test_mass_outage_stays_on_the_usual_channel_unmentioned(self):
-        import inspect
-        src = inspect.getsource(core.outage_watch)
-        self.assertNotIn("mention=True", src)
-        self.assertNotIn("critical=True", src)
     def test_api_warnings_get_an_all_clear_once_the_api_answers(self):
         core.statuses(self.con, self.api, ["CAMCAMCAM01"])
         self.assertEqual(self.alerts, [])  # nothing was wrong: no all-clear
@@ -360,7 +346,7 @@ class Tests(Base):
         core.maybe_daily(self.con, self.api, OVERRIDES)
         self.assertEqual(self.slot("radio")["current_video"], "MANUALMANU1")
         self.assertTrue(any(j["reason"] == "daily" for j in self.jobs()))
-        self.assertTrue(any(t == "Daily summary" for _, t in self.alerts))
+        self.assertFalse(any(t == "Daily summary" for _, t in self.alerts), "off by default")
 
     def test_retired_slot_is_hidden_and_out_of_every_check(self):
         # Owner, 2026-10-29: long-down channels are retired in overrides.json (hidden + unmanaged), not removed.
@@ -378,8 +364,7 @@ class Tests(Base):
         self.assertEqual(radio_checks(), n)
         self.assertGreater(self.con.execute("SELECT COUNT(*) FROM checks WHERE slot_key='cam'").fetchone()[0], 1)
         self.assertNotIn(("list", "PLradio"), self.api.calls)
-        core.outage_watch(self.con, ov)
-        self.assertFalse(any("at once" in t for _, t in self.alerts))
+        self.assertEqual(self.slot("radio")["baked_hidden"], 1)  # eiok_slot_spare: eiok-channels-down leaves it out
         self.assertEqual(publish.status_doc(SLOTS, core.slot_rows(self.con), ov)["slots"]["radio"], {"hidden": True})
 
     def test_shown_spare_is_checked_counted_and_published(self):
@@ -395,7 +380,8 @@ class Tests(Base):
         self.assertEqual(self.slot("spare")["auto_reason"], "down")
         self.assertEqual(publish.status_doc(SLOTS, core.slot_rows(self.con), ov)["slots"].get("spare"), None)  # hidden again, as baked
         self.con.execute("UPDATE jobs SET done=1")
-        core.maybe_daily(self.con, self.api, ov)
+        with mock.patch.object(config, "DAILY_SUMMARY", True):
+            core.maybe_daily(self.con, self.api, ov)
         self.assertIn("of 4** shown slots", next(b for b in self.bodies if "shown slots up" in b))
         core.sync_slots(self.con, SLOTS, OVERRIDES)
         self.assertEqual(self.slot("spare")["baked_hidden"], 1)

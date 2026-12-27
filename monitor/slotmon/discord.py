@@ -1,5 +1,5 @@
 """Discord webhook alerts. Without DISCORD_WEBHOOK they only go to the journal; a send marked critical goes to
-DISCORD_CRITICAL_WEBHOOK when it is set (none is today: the mass outage is a plain alert, #246)."""
+DISCORD_CRITICAL_WEBHOOK when it is set (none is today)."""
 import json, re, time
 
 from . import config, db
@@ -22,7 +22,7 @@ def webhook(critical):
 def send(con, title, body="", level="info", dedupe=None, every_hours=6, mention=False, critical=None):
     """dedupe: key that sends at most once per every_hours (service errors, quota). mention: ping DISCORD_MENTION's user
     (nothing passes it since #246); nothing else can ping anyone, whatever a stream title says.
-    critical: to DISCORD_CRITICAL_WEBHOOK (default: what pings is critical; outage_watch says False)."""
+    critical: to DISCORD_CRITICAL_WEBHOOK (default: what pings is critical)."""
     if dedupe:
         last = db.get_meta(con, "alert:" + dedupe, 0)
         if time.time() - last < every_hours * 3600:
@@ -48,7 +48,8 @@ def send(con, title, body="", level="info", dedupe=None, every_hours=6, mention=
 
 def note(con, title, body="", level="info"):
     """A channel's own news (down, back, candidate, replaced, a swap that failed): the journal only, never Discord
-    (owner, 2026-10-29: no message per replacement; the daily summary counts them and outage_watch warns at MASS_DOWN)."""
+    (owner, 2026-10-29: no message per replacement; the daily summary counts them, and Grafana's eiok-channels-down
+    warns at 5 or more hidden)."""
     print("[note:%s] %s %s" % (level, title, body.replace("\n", " | ")), flush=True)
 
 

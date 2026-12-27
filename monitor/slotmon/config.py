@@ -33,10 +33,10 @@ QUOTA_RESERVE = _int("QUOTA_RESERVE", 9000)  # past this, only swaps and flash-f
 DISCORD_WEBHOOK = _env("DISCORD_WEBHOOK")
 # The critical-alerts channel (world #195, owner 2026-10-26) for sends marked critical (none today); unset = DISCORD_WEBHOOK.
 DISCORD_CRITICAL_WEBHOOK = _env("DISCORD_CRITICAL_WEBHOOK")
-# e.g. <@123456789>: who a send with mention=True pings. None does since #246 (the owner: no ping for the mass outage);
-# MASS_DOWN shown slots down or hidden at once is a plain alert.
+# e.g. <@123456789>: who a send with mention=True pings. None does since #246.
 DISCORD_MENTION = _env("DISCORD_MENTION")
-MASS_DOWN = _int("MASS_DOWN", 8)
+# The "Daily summary" message, off unless 1 (owner, 2026-12-27: "noise I never read"); the journal has it either way.
+DAILY_SUMMARY = _env("DAILY_SUMMARY", "0") == "1"
 
 # Publishing to GitHub Pages: a clone of this repo that the monitor commits docs/ to.
 PUBLISH = _env("PUBLISH", "1") == "1"

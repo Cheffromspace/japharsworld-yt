@@ -26,7 +26,7 @@ A flash fail is sent at once and the rest of the run carries on; a claim never r
 Its key in the Linode's `/root/.ssh/authorized_keys` is `restrict,command="/usr/local/bin/slotmon-remote"`, so it can do nothing else.
 A flash fail hides the slot at once, empties its playlist so nothing plays, and pings Discord (urgent). The hide holds
 until a person clears it (below, "A slot the monitor hid").
-While no worker is running, replacements wait hidden, and the daily summary says the checks are stalled.
+While no worker is running, replacements wait hidden, and after 36 h Discord says the checks are stalled.
 
 Rules for replacements: live; no ASMR or Yellow Brick Cinema in the title/channel; the same 24/7 stream restarted (same
 channel, similar title) is accepted at any age; any other stream must be marked 24/7 (or radio/live cam) and have run 40 h;
@@ -48,7 +48,7 @@ Secrets go in `/etc/japharsworld-yt-monitor.env`:
 
 1. **Deploy key** (publishing): setup prints `deploy_key.pub`. Add it under GitHub repo > Settings > Deploy keys with
    **Allow write access**. Until then the files are only written to `/var/lib/japharsworld-yt-monitor/out/`.
-2. **Discord**: `DISCORD_WEBHOOK=https://discord.com/api/webhooks/...`, and optionally `DISCORD_MENTION=<@your id>` (no alert pings it since #246). `MASS_DOWN` (default 8) or more shown slots down or hidden at once is one plain alert, at most once in 24 h and with no all-clear. Single channel events (down, back up, candidate, replaced, a swap that failed) go to the journal only, and the daily summary lists the day's replacements and failures (owner, 2026-10-29). A flash fail on a playing slot still alerts at once. `DISCORD_CRITICAL_WEBHOOK` (world #195) is for sends marked critical, none today.
+2. **Discord**: `DISCORD_WEBHOOK=https://discord.com/api/webhooks/...`, and optionally `DISCORD_MENTION=<@your id>` (no alert pings it since #246). Many channels out at once is Grafana's alert "5 or more Channels down" (`eiok-channels-down`, claude/monitoring.md), not the monitor's, since 2026-12-27. Single channel events (down, back up, candidate, replaced, a swap that failed) go to the journal only (owner, 2026-10-29). The daily summary, with the day's replacements and failures, goes to the journal too since 2026-12-27; `DAILY_SUMMARY=1` sends it to Discord again. A flash fail on a playing slot still alerts at once. `DISCORD_CRITICAL_WEBHOOK` (world #195) is for sends marked critical, none today.
 3. **YouTube API key** (optional, more exact start times, saves page loads): `YT_API_KEY=`.
 4. **OAuth** (playlist swaps): `YT_CLIENT_ID`, `YT_CLIENT_SECRET` (from `client_secret.json`) and `YT_REFRESH_TOKEN`
    (from `token.json`, written by the world repo's `Tools/youtube-slots`). Publish the Google OAuth app to production
@@ -132,7 +132,7 @@ journalctl -u japharsworld-yt-monitor -n 50
   leaves its text behind ("Rain\x1b[31mRed" → "Rain 31mRed"; YouTube titles can't hold one).
 - **Retiring a slot** (a stream down for days with no replacement; slot order is frozen, so never remove it): in `overrides.json`
   give it `"hidden": true, "kind": "unmanaged", "retired": "<date>: <reason>"`. It leaves the checks, the replacement search,
-  the daily summary, the mass-outage count and Grafana; drop the entry to bring it back. Five retired 2026-10-29 (owner).
+  the daily summary and Grafana's count; drop the entry to bring it back. Five retired 2026-10-29 (owner).
 - **A slot the monitor hid** comes back by itself when its stream is live again (outages), or after a swap.
 - **A flash-fail hide holds until a person clears it** (Everything-is-OK#776, 2026-11-16): through the stream ending, the
   channel's next stream, the daily pass, a hand playlist edit and a restart. A held slot gets no replacement search and

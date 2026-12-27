@@ -492,8 +492,8 @@ def react(con, api, job, res, rows, overrides):
             db.event(con, r["key"], "flash_fail", vid, "%s/s %s" % (fl.get("max_fps"), fl.get("regions")))
             emptied = pull_from_playlist(con, api, r)
             discord.send(con, "FLASH FAIL: %s" % (r["title"] or r["key"]),
-                         "%s: %s flashes **%s times/s** (limit %d; regions whole/TL/TR/BL/BR %s). Hidden at once%s."
-                         % (label(r), yt(vid), fl.get("max_fps"), config.FLASH_LIMIT, fl.get("regions"),
+                         "%s: %s flashes **%s times/s** (limit %d). Hidden at once%s."
+                         % (label(r), yt(vid), fl.get("max_fps"), config.FLASH_LIMIT,
                             " and removed from the slot playlist, so nothing plays" if emptied else
                             "; the world still has the link baked, so anyone with a stale list could play it"), "urgent")
         if not playing:
@@ -574,19 +574,6 @@ def maybe_daily(con, api, overrides):
     summary(con, api, overrides, queued)
 
 
-def outage_watch(con, overrides):
-    """Many channels out at once (owner, 2026-10-26): MASS_DOWN or more shown slots down or hidden, at most once in 24 h
-    (dedupe), and no all-clear (owner, 2026-10-29: a daily summary and this warning are the only channel messages; the
-    Grafana copy, eiok-channels-mass-down, is retired). One outage the monitor handles itself and the summary counts.
-    A plain alert on the usual channel, no mention (owner, #246)."""
-    shown = [r for r in slot_rows(con).values() if r["kind"] in ("live", "video") and is_shown(r, overrides)]
-    out = [r for r in shown if r["auto_hidden"] or r["down_since"]]
-    if len(out) >= config.MASS_DOWN:
-        discord.send(con, "%d channels down or hidden at once" % len(out),
-                     "%d of %d shown slots: %s" % (len(out), len(shown), ", ".join("%s (%s)" % (r["key"], r["auto_reason"] or "down") for r in out))[:3900],
-                     "urgent", dedupe="mass-down", every_hours=24)
-
-
 def summary(con, api, overrides, queued):
     rows = slot_rows(con)
     shown = [r for r in rows.values() if r["kind"] in ("live", "video") and is_shown(r, overrides)]
@@ -612,7 +599,8 @@ def summary(con, api, overrides, queued):
     lines.append("Queued %d daily checks; %d jobs pending%s." % (queued, pending["n"], (" (oldest %.0f h)" % ((now() - pending["c"]) / 3600)) if pending["c"] else ""))
     lines.append("Workers last seen: " + (", ".join("%s %.1f h ago" % (k, (now() - v) / 3600) for k, v in workers.items()) or "never"))
     lines.append("API quota today: %d of %d." % (api.used_today(), config.QUOTA_LIMIT))
-    discord.send(con, "Daily summary", "\n".join(lines), "info")
+    # Discord only when config.DAILY_SUMMARY asks for it, else the journal. The stalled warning below goes out either way.
+    (discord.send if config.DAILY_SUMMARY else discord.note)(con, "Daily summary", "\n".join(lines), "info")
     if pending["c"] and now() - pending["c"] > config.WORKER_STALE_HOURS * 3600:
         discord.send(con, "Flash checks are stalled", "Jobs have waited %.0f h. Is the Optiplex worker running (or the Linode cookies set)?"
                      % ((now() - pending["c"]) / 3600), "warn", dedupe="stalled", every_hours=24)
@@ -679,7 +667,6 @@ def run(con):
     sync_slots(con, slots, overrides)
     check_pass(con, api, overrides)
     run_local_jobs(con, api, overrides)
-    outage_watch(con, overrides)
     maybe_daily(con, api, overrides)
     publish_pass(con, slots, overrides)
     quota_watch(con, api)

@@ -2596,7 +2596,7 @@
   "noDataState": "OK",
   "execErrState": "Error",
   "annotations": {
-   "summary": "Tunelio has been down {{ printf \"%.0f\" $values.A.Value }} minutes of the last 3 hours. New plays go to the home relay while it has room; the rest get YouTube at 360p.",
+   "summary": "Tunelio was down {{ printf \"%.0f\" $values.A.Value }} minutes of the last 3 hours. While it is down, new plays go to the home relay as long as it has room; the rest get YouTube at 360p.",
    "look": "`node tools/ops.mjs state` (tunelio.down), then `node tools/ops.mjs events --event tunelio_down,tunelio_up,tunelio_error`"
   },
   "labels": {

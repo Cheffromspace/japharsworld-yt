@@ -1,7 +1,7 @@
 // A small PromQL subset for the alert-rule tests (Everything-is-OK#967): enough to evaluate the expressions that
 // tools/grafana.mjs writes over made-up series, so a rule's test runs its real expression rather than matching its text.
 // Supported: selectors with = != =~ !~ (a missing label reads as ""), [range] with s/m/h/d, number literals, time(),
-// sum/max/min/count with by (...) before or after, increase, max_over_time, count_over_time, absent, absent_over_time,
+// sum/max/min/count with by (...) before or after, increase, max_over_time, count_over_time, sum_over_time, absent, absent_over_time,
 // subqueries (expr)[range:step] at the multiples of step, as Prometheus aligns them,
 // + - * / and the comparisons (as filters, no bool), and/unless/or with an optional on (...).
 // Not Prometheus: increase() is the plain rise inside the range (counter resets handled, no extrapolation to the edges),
@@ -121,6 +121,7 @@ export function evaluate(src, series, top) {
           return { labels: dropName(s.labels), value: rise };
         });
         if (n.fn === 'count_over_time') return a.matrix.map((s) => ({ labels: dropName(s.labels), value: s.samples.length }));
+        if (n.fn === 'sum_over_time') return a.matrix.map((s) => ({ labels: dropName(s.labels), value: s.samples.reduce((sum, x) => sum + x[1], 0) }));
         if (n.fn === 'max_over_time') return a.matrix.map((s) => ({ labels: dropName(s.labels), value: Math.max(...s.samples.map((x) => x[1])) }));
         if (n.fn === 'absent') return a.length ? [] : [{ labels: {}, value: 1 }];
         if (n.fn === 'absent_over_time') return a.matrix.length ? [] : [{ labels: {}, value: 1 }];

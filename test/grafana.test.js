@@ -82,7 +82,7 @@ test('alert rules: every expression is positive when it fires (no trailing < or 
     assert.doesNotMatch(expr, /(<=?|==)\s*-?[\d.e]+\s*$/, `${r.uid}: ${expr}`);
     assert.equal(r.data[1].model.conditions[0].evaluator.type, 'gt');
     // eiok-channels-down compares its plain count, so that the summary and the firing test read the same number.
-    assert.deepEqual(r.data[1].model.conditions[0].evaluator.params, [r.uid === 'eiok-channels-down' ? 4 : 0], r.uid);
+    assert.deepEqual(r.data[1].model.conditions[0].evaluator.params, [{ 'eiok-channels-down': 4, 'eiok-tunelio-down': 30 }[r.uid] ?? 0], r.uid);
     // With noData = Alerting a filter ("> 600") empties the result when healthy, and the rule fires then
     // (2026-10-26: "security counters stale" fired while they were 60 s old). The value itself must carry it.
     if (r.noDataState === 'Alerting') assert.doesNotMatch(expr, /(>=?|<=?|==|!=)\s*-?[\d.e*\s]+$/, `${r.uid}: ${expr}`);
@@ -120,7 +120,7 @@ test('compact alerts: the message has the mark, the title and the summary, and n
 
 test('compact alerts: every summary is short and plain, and what to look at is kept apart', () => {
   const rules = alertRules('ds');
-  assert.equal(rules.length, 50);
+  assert.equal(rules.length, 51);
   for (const r of rules) {
     const { summary, look } = r.annotations;
     // As it reads: one side of the only if/else, about 12 characters for each value.

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { alertRules } from '../tools/grafana.mjs';
-import { counter, firing, gauge } from './promql-lite.mjs';
+import { counter, evaluate, firing, gauge } from './promql-lite.mjs';
 
 const at = (hhmmss) => { const [h, m, s = 0] = hhmmss.split(':').map(Number); return Date.UTC(2026, 10, 21, h, m, s) / 1000; };
 const DAY = { from: at('00:00'), to: at('23:59') };
@@ -239,4 +239,49 @@ test('eiok-play-failures: 2 failures of 5 plays stay quiet, 3 of 7 fire', () => 
   assert.equal(fires('eiok-play-failures', threeOfSeven, '10:40').length, 1);
   const threeOfTwelve = [play('eplayer', ['10:00', '10:02', '10:05']), play('f20', ['10:10', '10:11', '10:12', '10:13', '10:14', '10:15', '10:16', '10:17', '10:18'])];
   assert.equal(fires('eiok-play-failures', threeOfTwelve, '10:40').length, 0, 'still a share of the plays');
+});
+
+// Everything-is-OK#1167: minutes Tunelio was marked down in the last 3 h, from the exporter's eiok_tunelio_down. The rule's
+// condition is "A > 30", so this reads the threshold from the rule instead of firing()'s "> 0". Outages as [from, to)
+// whole minutes, so each one is exactly its length in one-minute samples.
+const tunelio = (outages, { missing = [], ...labels } = {}) => {
+  const inside = (spans, t) => spans.some(([from, to]) => t >= at(from) && t < at(to));
+  return [gauge({ __name__: 'eiok_tunelio_down', host: 'linode', job: 'eiok', ...labels }, (t) => (inside(missing, t) ? null : Number(inside(outages, t))), DAY)];
+};
+const tunelioMinutes = (series, when) => evaluate(expr('eiok-tunelio-down'), series, at(when))[0]?.value;
+const tunelioFires = (series, when) => {
+  const [over] = rules['eiok-tunelio-down']?.data[1].model.conditions[0].evaluator.params ?? [];
+  return (tunelioMinutes(series, when) ?? 0) > over;
+};
+
+test('eiok-tunelio-down (#1167): more than 30 minutes down within 3 h fires, 30 or less is quiet', () => {
+  assert.equal(tunelioFires(tunelio([['10:00', '10:30']]), '11:00'), false, '30 minutes');
+  assert.equal(tunelioMinutes(tunelio([['10:00', '10:30']]), '11:00'), 30);
+  assert.equal(tunelioFires(tunelio([['10:00', '10:31']]), '11:00'), true, '31 minutes');
+  assert.equal(tunelioMinutes(tunelio([['10:00', '10:31']]), '11:00'), 31, 'the value is the minutes, for the summary');
+  // Added up over several outages, none of them long on its own.
+  assert.equal(tunelioFires(tunelio([['09:00', '09:11'], ['10:00', '10:10'], ['11:00', '11:10']]), '11:30'), true, '31 minutes in three');
+  assert.equal(rules['eiok-tunelio-down'].for, '0m');
+  assert.equal(rules['eiok-tunelio-down'].labels.severity, 'warning');
+});
+
+test('eiok-tunelio-down (#1167): a few short blips stay quiet, down time older than 3 h drops out, staging does not count', () => {
+  const blips = tunelio([['09:00', '09:03'], ['09:40', '09:44'], ['10:20', '10:22'], ['11:10', '11:15']]);
+  assert.equal(tunelioFires(blips, '11:30'), false);
+  assert.equal(tunelioMinutes(blips, '11:30'), 14);
+  const long = tunelio([['08:00', '08:45']]);
+  assert.equal(tunelioFires(long, '10:00'), true);
+  assert.equal(tunelioFires(long, '11:20'), false, '25 of the 45 minutes are still inside the 3 h');
+  assert.equal(tunelioFires(tunelio([['10:00', '11:00']], { env: 'staging', host: 'staging' }), '11:00'), false);
+});
+
+test('eiok-tunelio-down (#1167): missing samples (service or exporter restart) add at most the 5-minute lookback', () => {
+  const none = [['00:00', '23:59']];
+  assert.equal(tunelioMinutes(tunelio([], { missing: none }), '12:00'), undefined, 'no series: no data, which is OK');
+  // Missing while up adds nothing; missing inside an outage still counts what was seen.
+  assert.equal(tunelioMinutes(tunelio([['10:00', '10:31']], { missing: [['11:00', '11:20']] }), '11:30'), 31);
+  assert.equal(tunelioFires(tunelio([['10:00', '11:00']], { missing: [['10:20', '10:40']] }), '11:30'), true, '40 seen and up to 4 carried');
+  // promql-lite carries the last sample 5 minutes (Prometheus drops a series a scrape no longer has at once), so this is
+  // the most a gap right after a 1 can add.
+  assert.equal(tunelioMinutes(tunelio([['10:00', '10:28']], { missing: [['10:28', '11:00']] }), '11:30'), 32);
 });

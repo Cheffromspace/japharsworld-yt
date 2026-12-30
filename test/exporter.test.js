@@ -248,7 +248,7 @@ test('exporter: eiok_home_enabled 0 or 1 from the running service, absent when i
   const off = await render({ ...opts, fetchImpl: answer(false) });
   assert.match(off, /^eiok_home_enabled 0$/m);
   assert.match(await render({ ...opts, fetchImpl: answer(true) }), /^eiok_home_enabled 1$/m);
-  // Only cap_builds and the boolean leave the state answer: not today's numbers, the workers or anything else.
+  // Of the home part, only cap_builds and the boolean leave: not today's numbers, the workers or anything else.
   assert.deepEqual(off.split('\n').filter((l) => /^eiok_home_/.test(l)).sort(), ['eiok_home_enabled 0', 'eiok_home_today{key="cap_builds"} 60']);
   assert.doesNotMatch(off, /secret-video|tok-value|optiplex/);
   assert.doesNotMatch(await render({ ...opts, statsToken: '', fetchImpl: answer(true) }), /eiok_home_enabled/, 'no token');
@@ -257,6 +257,24 @@ test('exporter: eiok_home_enabled 0 or 1 from the running service, absent when i
   assert.doesNotMatch(await render({ ...opts, fetchImpl: opsFails }), /eiok_home_enabled/, '/ops/state failed');
   const noHome = async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true } : {}) });
   assert.doesNotMatch(await render({ ...opts, fetchImpl: noHome }), /eiok_home_enabled/, 'an answer without home');
+});
+
+test('exporter: eiok_tunelio_down 1 or 0 from the running service, absent when it is not a boolean or unread (Everything-is-OK#1167)', async () => {
+  const answer = (down) => async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true, workers: 1 }
+    : { tunelio: { enabled: true, credits: 4321, pausedS: 17, down, downSince: '2026-10-20T14:00:00.000Z', failures: 2 }, recent: 'secret-video' }) });
+  const opts = { metricsDb: '', monitorDb: '', healthUrl: 'http://x/healthz', opsUrl: 'http://x/ops/state', statsToken: 'tok-value' };
+  const down = await render({ ...opts, fetchImpl: answer(true) });
+  assert.match(down, /^eiok_tunelio_down 1$/m);
+  assert.match(await render({ ...opts, fetchImpl: answer(false) }), /^eiok_tunelio_down 0$/m);
+  // Only the boolean leaves the tunelio part of the answer.
+  assert.doesNotMatch(down, /4321|downSince|2026-10-20T14|secret-video|tok-value|pausedS|failures/);
+  for (const bad of [undefined, null, 1, 0, 'true']) assert.doesNotMatch(await render({ ...opts, fetchImpl: answer(bad) }), /eiok_tunelio_down/, String(bad));
+  assert.doesNotMatch(await render({ ...opts, statsToken: '', fetchImpl: answer(true) }), /eiok_tunelio_down/, 'no token');
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: async () => { throw new Error('refused'); } }), /eiok_tunelio_down/, 'service down');
+  const opsFails = async (url) => { if (String(url).endsWith('/healthz')) return { ok: true, json: async () => ({ ok: true }) }; throw new Error('timeout'); };
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: opsFails }), /eiok_tunelio_down/, '/ops/state failed');
+  const noTunelio = async (url) => ({ ok: true, json: async () => (String(url).endsWith('/healthz') ? { ok: true } : {}) });
+  assert.doesNotMatch(await render({ ...opts, fetchImpl: noTunelio }), /eiok_tunelio_down/, 'an answer without tunelio');
 });
 
 // Everything-is-OK#1153: the editor's loads leave as their own series, so a wrong classification (visitors' joins

@@ -237,12 +237,20 @@ export function backupSeries(path, o) {
 
 // The cap the running service enforces, asked of the service itself, so it follows HOME_DAILY_BUILDS across an env edit
 // and restart with no change here and no restart of the service to start reporting it (the env file as the exporter
-// loaded it would go stale: an edit restarts only the search service). Only this number and whether the home relay is
-// on (eiok_home_enabled, for the dashboard's on/off, Everything-is-OK#1124) leave the answer.
+// loaded it would go stale: an edit restarts only the search service). Only this number, whether the home relay is on
+// (eiok_home_enabled, for the dashboard's on/off, Everything-is-OK#1124) and whether Tunelio is marked down
+// (tunelioDownSeries) leave the answer.
 export function homeCapSeries(state, o) {
   o.add('eiok_home_today', 'gauge', 'Home relay today (mb, builds, cap_mb) and media workers connected, set every minute.', { key: 'cap_builds' }, state?.home?.cap?.builds);
   const enabled = state?.home?.enabled;
   o.add('eiok_home_enabled', 'gauge', '1 when the search service has the home relay on (HOME_RELAY and a relay), 0 when off.', {}, typeof enabled === 'boolean' ? Number(enabled) : null);
+}
+
+// Whether the service has Tunelio marked down (src/outage.js, from the same /ops/state answer), for Grafana's
+// eiok-tunelio-down (Everything-is-OK#1167). Only the boolean leaves; anything else leaves the series out.
+export function tunelioDownSeries(state, o) {
+  const down = state?.tunelio?.down;
+  o.add('eiok_tunelio_down', 'gauge', '1 while the search service has Tunelio marked down, 0 while not.', {}, typeof down === 'boolean' ? Number(down) : null);
 }
 
 // The search service's own memory from its cgroup. memory.current is no use for pressure: it is mostly page cache,
@@ -278,7 +286,11 @@ export async function render({ metricsDb, monitorDb, healthUrl, opsUrl, statsTok
   if (health?.ok && opsUrl && statsToken) {
     try {
       const r = await fetchImpl(opsUrl, { headers: { authorization: `Bearer ${statsToken}` }, signal: AbortSignal.timeout(3000) });
-      if (r.ok) homeCapSeries(await r.json(), o);
+      if (r.ok) {
+        const state = await r.json();
+        homeCapSeries(state, o);
+        tunelioDownSeries(state, o);
+      }
     } catch { /* left out; eiok-alert-inputs-missing fires if it stays out */ }
   }
   if (cgroupDir) serviceMemorySeries(cgroupDir, o);

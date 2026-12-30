@@ -2587,6 +2587,61 @@
   ]
  },
  {
+  "uid": "eiok-tunelio-down",
+  "title": "Tunelio down a long time",
+  "folderUID": "everything-is-ok",
+  "ruleGroup": "everything-is-ok",
+  "condition": "C",
+  "for": "0m",
+  "noDataState": "OK",
+  "execErrState": "Error",
+  "annotations": {
+   "summary": "Tunelio has been down {{ printf \"%.0f\" $values.A.Value }} minutes of the last 3 hours. New plays go to the home relay while it has room; the rest get YouTube at 360p.",
+   "look": "`node tools/ops.mjs state` (tunelio.down), then `node tools/ops.mjs events --event tunelio_down,tunelio_up,tunelio_error`"
+  },
+  "labels": {
+   "project": "everything-is-ok",
+   "severity": "warning"
+  },
+  "notification_settings": {
+   "receiver": "Everything is OK Discord"
+  },
+  "data": [
+   {
+    "refId": "A",
+    "relativeTimeRange": {
+     "from": 900,
+     "to": 0
+    },
+    "datasourceUid": "${ds}",
+    "model": {
+     "refId": "A",
+     "expr": "sum_over_time((max(eiok_tunelio_down{env!=\"staging\"}))[3h:1m])",
+     "instant": true
+    }
+   },
+   {
+    "refId": "C",
+    "datasourceUid": "__expr__",
+    "model": {
+     "refId": "C",
+     "type": "threshold",
+     "expression": "A",
+     "conditions": [
+      {
+       "evaluator": {
+        "type": "gt",
+        "params": [
+         30
+        ]
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
   "uid": "eiok-play-failures",
   "title": "Many plays failing for visitors",
   "folderUID": "everything-is-ok",
